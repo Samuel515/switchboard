@@ -17,8 +17,8 @@ Checked on Windows 11, Claude Code 2.1.336 (standalone, `~/.local/bin/claude.exe
 | Permission hook | Yes | `PermissionRequest` HTTP hook can hold its response and answer `allow`. |
 | JSONL shapes | Mostly as planned | Many more entry types than expected. See below. |
 | `cleanupPeriodDays` | Yes | Default 30, minimum 1, in `~/.claude/settings.json`. |
-| Resume a VS Code-created session | Not run | Same file format and folder. Test with `--fork-session` so the original isn't touched. |
-| Answering in the terminal while the hook is held | Not run | Needed before the permission card ships. |
+| Resume a VS Code-created session | Yes | `--resume <id> --fork-session` on a VS Code session showed its history. Original file's size and mtime unchanged. |
+| Answering in the terminal while the hook is held | Safe | The terminal answer wins and the hook connection is dropped at once. See below. |
 
 ## Design changes this forces
 
@@ -29,11 +29,11 @@ Checked on Windows 11, Claude Code 2.1.336 (standalone, `~/.local/bin/claude.exe
    - `--add-dir` trust ("No, start without it" / "Yes, add it").
    - "Claude in Chrome extension detected".
 
-   Detect a select prompt (`❯` option lines plus "Enter to confirm") and open the raw terminal so the user answers it. Never answer these automatically, and never write trust into `~/.claude.json`. Only send the first prompt once the input box shows (`? for shortcuts` / `manual mode on`).
+   Detect a select prompt (`❯` option lines plus "Enter to confirm") and open the raw terminal so the user answers it. Never answer these automatically, and never write trust into `~/.claude.json`. Only send the first prompt once the input box shows. Key on the empty `❯` input line between two rules, not on the mode text in the footer ("manual mode on" / "auto mode on" varies).
 3. **Native HTTP hooks replace most of `hook.js`.** `type: "http"` hooks POST the event JSON to a URL. Headers support `$VAR` with `allowedEnvVars`, so the token goes in `Authorization: Bearer $SB_TOKEN` and the value lives only in the pty env. Connection failure or non-2xx is a non-blocking error (fails open), which is what we want, so don't set `onFailure: "block"`.
    - Exceptions: `SessionStart` accepts only `command`/`mcp_tool` hooks. It isn't needed, because `--session-id` gives the mapping. `SessionEnd` HTTP fires (1.5s budget).
    - Set `timeout` explicitly on `PermissionRequest` (default 600s).
-4. **"Active elsewhere" check: use `claude agents --json`.** It lists every running interactive session on the machine, including VS Code and desktop-app ones, with `sessionId`, `cwd`, `pid` and `status` (`idle`/`busy`). Use it instead of the 60s mtime rule. Keep mtime only as a fallback.
+4. **"Active elsewhere" check: use `claude agents --json`.** It lists every running interactive session on the machine. Confirmed for VS Code sessions (entrypoint `claude-vscode`) and this desktop-app session. Each entry has `sessionId`, `cwd`, `pid` and `status` (`idle`/`busy`). Use it instead of the 60s mtime rule. Keep mtime only as a fallback.
 5. **Strip the parent's Claude env.** When Switchboard itself runs inside a Claude Code session, the env has ~30 `CLAUDE*`/`ANTHROPIC*` variables, including `ANTHROPIC_BASE_URL` pointing at the desktop app. Remove all of them before spawning, or the child behaves like a nested session.
 6. **Permission mode comes from the user's settings.** This machine defaults to Auto mode, where `PermissionRequest` rarely fires. Read-only commands such as `echo` don't prompt even in manual mode. Show the current mode in the session header; don't force one.
 
@@ -47,11 +47,13 @@ Checked on Windows 11, Claude Code 2.1.336 (standalone, `~/.local/bin/claude.exe
   ```
 - "Always allow for this session" maps to `decision.updatedPermissions` with an `addRules` entry.
 - Deny: `behavior: "deny"`, optional `message`, `interrupt`.
-- Open question: what happens to the held hook if the user answers in the terminal first. Docs say hooks and other deciders run alongside and whichever decides first applies; not yet tested here.
+- If the user answers in the terminal first, Claude Code closes the hook's HTTP connection immediately. Tested: pressed "4" (No) while the hook was held, then the hook tried to answer `allow` 3s later. The connection was already gone, and the command didn't run ("Did not run 1 call · Interrupted").
+  - Watch `res.on("close")` before `res.end` and remove the card when it fires. A late click can never override the terminal.
+  - Note: `req.on("close")` fires as soon as the body is read on Node 22, so it is not a cancel signal.
 
 ## Hook events seen per turn
 
-`UserPromptSubmit` → `PreToolUse` → (`PermissionRequest`) → `PostToolUse` → `Stop`, then `SessionEnd` on `/exit`. Every request carried the token header. `Notification` fires for permission prompts only after ~6s of waiting.
+`UserPromptSubmit` → `PreToolUse` → (`PermissionRequest`) → `PostToolUse` → `Stop`, then `SessionEnd` on `/exit`. Every request carried the token header. Per the docs (not observed here), `Notification` fires for a permission prompt only after it has waited ~6s.
 
 Documented events also include `PostToolUseFailure`, `PostToolBatch`, `StopFailure`, `SubagentStart`/`SubagentStop`, `PermissionDenied`, `CwdChanged` and `InstructionsLoaded`.
 
@@ -69,7 +71,7 @@ Surveyed 11 session files (310 MB) plus spike sessions.
 - **Title:** `ai-title.aiTitle` (and `custom-title`) beats the first message.
 - **`cwd` changes within a session** when Claude `cd`s (seen: `node_modules\...`, `apps\gateway\src`). Take the project from the first entry, or the `cwd` on the first `user` entry.
 - **Drive letter case varies** (`C:\` and `c:\` for the same folder). Normalise to upper case.
-- `entrypoint` is `claude-vscode`, `claude-desktop` or `cli`.
+- `entrypoint` seen: `claude-vscode`, `claude-desktop`, and `cli` for sessions Switchboard starts.
 - **Skip** `*.orphaned-*.jsonl` and `*.jsonl.superseded-*`.
 - Subagent transcripts are in `<session>/subagents/`.
 - **Retention:** desktop and Cowork transcripts are kept past `cleanupPeriodDays` by default. The deletion runs silently at session start.
@@ -78,3 +80,11 @@ Surveyed 11 session files (310 MB) plus spike sessions.
 
 - `pty.kill()` sometimes throws `Error: AttachConsole failed` from `conpty_console_list_agent.js` (a child process). Catch it, and keep it from reaching the server's error handler.
 - Dispose the pty after `onExit`. A pty left alive keeps the Node process running.
+
+## Memory, for the README
+
+Measured on this machine with `Get-CimInstance Win32_Process`:
+- Each `claude.exe` session process: about 150–300 MB.
+- The Claude desktop app's own processes (excluding sessions): about 2 GB in total.
+
+Idle shutdown and the live-session cap are the main levers, as planned.
