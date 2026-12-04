@@ -13,7 +13,10 @@ import { readTranscript, toolOutput } from "./transcript.js";
 import { search } from "./search.js";
 import { retention } from "./claude-settings.js";
 import { LiveError, LiveManager, runningElsewhere, type LiveInfo } from "./live.js";
-import { loadConfig } from "./config.js";
+import { DEFAULT_ASK_TEXT, EDITABLE, loadConfig, saveConfig } from "./config.js";
+import { AttachmentError, convert, saveAttachment } from "./attachments.js";
+import { flush as flushDrafts, getDraft, setDraft } from "./drafts.js";
+import { loadTips } from "./tips.js";
 import { findClaude } from "./claude-bin.js";
 import { normalizePath, projectKey } from "./jsonl.js";
 import { Permissions, writeHookSettings, type Decision } from "./hooks.js";
@@ -61,6 +64,8 @@ export async function start(opts: StartOptions = {}) {
     groupOf: (id) => config.sessionGroups[id],
   });
   const workspace = new Workspace(config, index, live);
+  /** The "ask, don't guess" instruction for a folder, unless it's off globally or for that project. */
+  const askFor = (cwd: string) => (config.askDontGuess && !config.projects[projectKey(cwd)]?.askOff ? config.askText.trim() || DEFAULT_ASK_TEXT : undefined);
   live.on("turn-done", (l: LiveInfo) => broadcast({ type: "turn-done", id: l.id, error: l.error ?? null }));
   live.on("change", () => broadcast({ type: "live", list: live.list() }));
   live.on("data", (id: string, data: string) => {
@@ -163,14 +168,14 @@ export async function start(opts: StartOptions = {}) {
       if (req.body?.group) {
         const g = workspace.group(req.body.group);
         if (!g) return reply.code(404).send({ error: "That group no longer exists." });
-        const l = live.start({ cwd: g.primary, addDirs: g.dirs });
+        const l = live.start({ cwd: g.primary, addDirs: g.dirs, appendSystemPrompt: askFor(g.primary) });
         workspace.markGroupSession(l.id, g.id);
         live.touch(l.id);
         return l;
       }
       const cwd = typeof req.body?.cwd === "string" ? normalizePath(req.body.cwd) : "";
       if (!cwd) return reply.code(400).send({ error: "No folder given." });
-      return live.start({ cwd });
+      return live.start({ cwd, appendSystemPrompt: askFor(cwd) });
     } catch (e) {
       return fail(reply, e);
     }
@@ -243,7 +248,7 @@ export async function start(opts: StartOptions = {}) {
       const plan = workspace.plan(target);
       let id: string;
       if (plan.kind === "new") {
-        const l = live.start({ cwd: plan.cwd, addDirs: plan.addDirs });
+        const l = live.start({ cwd: plan.cwd, addDirs: plan.addDirs, appendSystemPrompt: askFor(plan.cwd) });
         if (plan.group) {
           workspace.markGroupSession(l.id, plan.group);
           live.touch(l.id);
@@ -279,7 +284,7 @@ export async function start(opts: StartOptions = {}) {
       }
     }
     const g = workspace.groupOf(id);
-    return live.start({ cwd: g?.primary ?? row.project, resume: id, addDirs: g?.dirs });
+    return live.start({ cwd: g?.primary ?? row.project, resume: id, addDirs: g?.dirs, appendSystemPrompt: askFor(g?.primary ?? row.project) });
   }
 
   app.post<{ Params: { id: string }; Body: { force?: boolean } }>("/api/sessions/:id/resume", async (req, reply) => {
@@ -328,6 +333,90 @@ export async function start(opts: StartOptions = {}) {
     if (!req.body?.reqId || (d !== "allow" && d !== "always" && d !== "deny")) return reply.code(400).send({ error: "Bad decision." });
     if (!permissions.decide(req.params.id, req.body.reqId, d)) return reply.code(410).send({ error: "That request was already answered, probably in the terminal." });
     return { ok: true };
+  });
+
+  // ---------- M5: drafts, attachments, settings, usage, tips, commands ----------
+  app.get<{ Params: { key: string } }>("/api/drafts/:key", async (req) => ({ text: getDraft(req.params.key) }));
+  app.put<{ Params: { key: string }; Body: { text?: string } }>("/api/drafts/:key", async (req) => {
+    setDraft(req.params.key, String(req.body?.text ?? ""));
+    return { ok: true };
+  });
+
+  app.addContentTypeParser("application/octet-stream", { parseAs: "buffer", bodyLimit: 50 * 1024 * 1024 }, (_req, body, done) => done(null, body));
+  app.post<{ Querystring: { name?: string; project?: string }; Body: Buffer }>("/api/attachments", { bodyLimit: 50 * 1024 * 1024 }, async (req, reply) => {
+    try {
+      return saveAttachment(req.query.project ?? "workspace", String(req.query.name ?? "file"), req.body);
+    } catch (e) {
+      if (e instanceof AttachmentError) return reply.code(400).send({ error: e.message });
+      throw e;
+    }
+  });
+  app.post<{ Body: { path?: string } }>("/api/attachments/convert", async (req, reply) => {
+    try {
+      return await convert(String(req.body?.path ?? ""));
+    } catch (e) {
+      if (e instanceof AttachmentError) return reply.code(400).send({ error: e.message });
+      return reply.code(400).send({ error: "That file couldn't be converted. Send the original instead." });
+    }
+  });
+
+  app.get("/api/settings", async () => {
+    const out: Record<string, unknown> = {};
+    for (const k of Object.keys(EDITABLE)) out[k] = config[k];
+    return { ...out, defaultAskText: DEFAULT_ASK_TEXT };
+  });
+  app.post<{ Body: Record<string, unknown> }>("/api/settings", async (req, reply) => {
+    const b = req.body ?? {};
+    for (const [k, v] of Object.entries(b)) {
+      const ok = EDITABLE[k];
+      if (!ok) return reply.code(400).send({ error: `Unknown setting: ${k}` });
+      if (!ok(v)) return reply.code(400).send({ error: `That value doesn't work for ${k}.` });
+    }
+    Object.assign(config, b);
+    saveConfig(config);
+    return { ok: true };
+  });
+  app.post<{ Body: { key?: string; askOff?: boolean } }>("/api/projects/ask", async (req, reply) => {
+    if (!req.body?.key) return reply.code(400).send({ error: "No project." });
+    config.projects[req.body.key] = { ...config.projects[req.body.key], askOff: req.body.askOff || undefined };
+    saveConfig(config);
+    return { ok: true };
+  });
+
+  app.get<{ Querystring: { days?: string } }>("/api/usage", async (req) => {
+    const days = Math.min(365, Math.max(1, Number(req.query.days) || 30));
+    const since = new Date(Date.now() - days * 86400_000);
+    const from = `${since.getFullYear()}-${String(since.getMonth() + 1).padStart(2, "0")}-${String(since.getDate()).padStart(2, "0")}`;
+    return {
+      byDay: index.db
+        .prepare("SELECT day, SUM(output_tokens) output, SUM(input_tokens) input, SUM(cache_read_tokens) cached, SUM(replies) replies FROM usage WHERE day >= ? GROUP BY day ORDER BY day")
+        .all(from),
+      byProject: index.db
+        .prepare(
+          `SELECT u.project_key key, MAX(s.project) path, SUM(u.output_tokens) output, SUM(u.input_tokens) input, SUM(u.cache_read_tokens) cached, COUNT(DISTINCT u.session_id) sessions
+           FROM usage u LEFT JOIN sessions s ON s.id = u.session_id WHERE u.day >= ? GROUP BY u.project_key ORDER BY output DESC`,
+        )
+        .all(from),
+      bySession: index.db
+        .prepare(
+          `SELECT u.session_id id, s.title, s.project, SUM(u.output_tokens) output, SUM(u.input_tokens) input, SUM(u.cache_read_tokens) cached
+           FROM usage u LEFT JOIN sessions s ON s.id = u.session_id WHERE u.day >= ? GROUP BY u.session_id ORDER BY output DESC LIMIT 15`,
+        )
+        .all(from),
+    };
+  });
+
+  app.get("/api/tips", async () => (config.tips ? loadTips().filter((t) => !config.dismissedTips.includes(t.id)) : []));
+
+  app.post<{ Params: { id: string }; Body: { command?: string; force?: boolean } }>("/api/sessions/:id/command", async (req, reply) => {
+    const cmd = String(req.body?.command ?? "").trim();
+    if (!/^\/(compact|clear|context|cost)( .*)?$/.test(cmd)) return reply.code(400).send({ error: "Only /compact, /clear, /context and /cost can be sent from here." });
+    try {
+      await resume(req.params.id, Boolean(req.body?.force));
+      return live.command(req.params.id, cmd);
+    } catch (e) {
+      return fail(reply, e);
+    }
   });
 
   app.get("/ws", { websocket: true }, (socket) => {
@@ -389,6 +478,7 @@ export async function start(opts: StartOptions = {}) {
   const stop = async () => {
     stopped = true;
     await live.stopAll();
+    flushDrafts();
     if (flushTimer) clearTimeout(flushTimer);
     await watcher?.close();
     for (const ws of sockets) ws.close();

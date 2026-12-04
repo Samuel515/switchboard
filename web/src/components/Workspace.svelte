@@ -9,6 +9,7 @@
   import { askForNotifications } from "../lib/notify";
   import TurnView from "./TurnView.svelte";
   import Confirm from "./Confirm.svelte";
+  import PromptBox from "./PromptBox.svelte";
 
   let { projects, groups, target = $bindable() }: { projects: Project[]; groups: Group[]; target: Target | null } = $props();
 
@@ -22,7 +23,6 @@
   let note = $state<string | null>(null);
   let plan = $state<{ kind: string; title?: string } | null>(null);
   let confirm = $state<{ body: string; run: () => void } | null>(null);
-  let box: HTMLTextAreaElement;
 
   const choices = $derived([
     ...groups.map((g) => ({ value: `g:${g.id}`, label: `${g.name}${g.alias ? `  @${g.alias}` : ""}`, target: { kind: "group", id: g.id } as Target })),
@@ -76,45 +76,34 @@
     api.plan(t).then((p) => (plan = p)).catch(() => (plan = null));
   });
 
-  async function send(force = false) {
-    const t = text.trim();
-    if (!t || busy) return;
-    if (aliased === undefined) return (error = "No project or group has that alias.");
-    if (!effective) return (error = "Pick where to send it, or start with @alias.");
+  /** Sends the composed message (text plus attachment references). True when it went. */
+  async function send(out: string, force = false): Promise<boolean> {
+    if (!out.trim() || busy) return false;
+    if (aliased === undefined) return ((error = "No project or group has that alias."), false);
+    if (!effective) return ((error = "Pick where to send it, or start with @alias."), false);
     askForNotifications();
     busy = true;
     error = null;
     try {
-      const r = await api.route(t, aliased ? undefined : (target ?? undefined), force);
+      const r = await api.route(out, aliased ? undefined : (target ?? undefined), force);
       if (aliased) target = r.target;
-      text = "";
       note = r.action === "new" ? "Started a new session." : r.action === "resume" ? "Resumed the latest session." : null;
       setTimeout(() => (note = null), 4000);
       atBottom = true;
       reload();
+      return true;
     } catch (e) {
       const err = e as ApiError;
-      if (err.code === "elsewhere") confirm = { body: err.message + " Close it there first, or continue anyway.", run: () => send(true) };
-      else if (err.code === "cap") capPrompt.current = { message: err.message, idle: (err.detail as { idle?: LiveInfo[] })?.idle ?? [], retry: () => send(force) };
+      if (err.code === "elsewhere") confirm = { body: err.message + " Close it there first, or continue anyway.", run: () => send(out, true).then((ok) => ok && (text = "")) };
+      else if (err.code === "cap") capPrompt.current = { message: err.message, idle: (err.detail as { idle?: LiveInfo[] })?.idle ?? [], retry: () => send(out, force).then((ok) => ok && (text = "")) };
       else error = err.message;
+      return false;
     } finally {
       busy = false;
     }
   }
 
-  function onKey(e: KeyboardEvent) {
-    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
-      e.preventDefault();
-      send();
-    }
-  }
-
-  $effect(() => {
-    void text;
-    if (!box) return;
-    box.style.height = "auto";
-    box.style.height = Math.min(box.scrollHeight, window.innerHeight * 0.4) + "px";
-  });
+  const projectForAttach = $derived(effective ? (effective.kind === "group" ? (groups.find((g) => g.id === effective.id)?.primary ?? "workspace") : effective.key) : "workspace");
 
   const dayOf = (i: TimelineItem) => i.turn.ts.slice(0, 10);
   const planText = $derived(
@@ -142,30 +131,29 @@
   {/each}
 </div>
 
-<div class="composer">
-  <textarea bind:this={box} bind:value={text} onkeydown={onKey} rows="2" placeholder="Message a project. Start with @alias to pick one." aria-label="Workspace message"></textarea>
-  <div class="row">
-    <label class="mono faint"
-      >To
-      <select
-        value={value}
-        onchange={(e) => (target = choices.find((c) => c.value === (e.currentTarget as HTMLSelectElement).value)?.target ?? null)}
-        aria-label="Send to"
-        disabled={!!aliased}
-      >
-        <option value="" disabled>Choose a project</option>
-        {#each choices as c (c.value)}<option value={c.value}>{c.label}</option>{/each}
-      </select>
-    </label>
-    <span class="hint mono faint">
-      {#if aliased === undefined}No project or group has that alias.
-      {:else if effective}{aliased ? `@ → ${effectiveLabel}: ` : ""}{planText}{/if}
-      {#if note}<span class="note">{note}</span>{/if}
-    </span>
-    <button class="send" onclick={() => send()} disabled={!text.trim() || busy}>{busy ? "Sending…" : "Send"} <kbd>Ctrl ↵</kbd></button>
-  </div>
-  {#if error}<p class="error" role="alert">{error}</p>{/if}
-</div>
+{#if error}<p class="error" role="alert">{error}</p>{/if}
+<PromptBox
+  draftKey="workspace"
+  project={projectForAttach}
+  placeholder="Message a project. Start with @alias to pick one."
+  {busy}
+  bind:text
+  hint={aliased === undefined ? "No project or group has that alias." : effective ? `${aliased ? `@ → ${effectiveLabel}: ` : ""}${planText}${note ? ` · ${note}` : ""}` : ""}
+  onsend={(out) => send(out)}
+>
+  <label class="mono faint to"
+    >To
+    <select
+      value={value}
+      onchange={(e) => (target = choices.find((c) => c.value === (e.currentTarget as HTMLSelectElement).value)?.target ?? null)}
+      aria-label="Send to"
+      disabled={!!aliased}
+    >
+      <option value="" disabled>Choose a project</option>
+      {#each choices as c (c.value)}<option value={c.value}>{c.label}</option>{/each}
+    </select>
+  </label>
+</PromptBox>
 
 {#if confirm}
   <Confirm
@@ -225,33 +213,7 @@
   .session:hover {
     color: var(--muted);
   }
-  .composer {
-    border-top: 1px solid var(--border);
-    padding: 10px 20px 12px;
-    flex-shrink: 0;
-  }
-  textarea {
-    display: block;
-    width: 100%;
-    resize: none;
-    font: 14px/1.5 var(--sans);
-    color: var(--text);
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: var(--r-panel);
-    padding: 9px 12px;
-    outline: none;
-  }
-  textarea:focus {
-    border-color: var(--border-strong);
-  }
-  .row {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    margin-top: 8px;
-  }
-  label {
+  .to {
     display: flex;
     align-items: center;
     gap: 6px;
@@ -262,39 +224,10 @@
     font-size: 12px;
     padding: 3px 6px;
   }
-  .hint {
-    font-size: 11px;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .note {
-    color: var(--muted);
-    margin-left: 8px;
-  }
-  .send {
-    margin-left: auto;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    border: 1px solid var(--border-strong);
-    border-radius: var(--r-control);
-    padding: 4px 10px;
-    flex-shrink: 0;
-  }
-  .send:disabled {
-    color: var(--faint);
-    border-color: var(--border);
-    cursor: default;
-  }
-  kbd {
-    font: 10.5px var(--mono);
-    color: var(--faint);
-  }
   .error {
     color: var(--danger);
-    margin: 8px 0 0;
+    margin: 0;
+    padding: 8px 20px 0;
     font-size: 12px;
   }
 </style>

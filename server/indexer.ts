@@ -3,9 +3,14 @@
 import Database from "better-sqlite3";
 import fs from "node:fs";
 import path from "node:path";
-import { assistantText, commandOf, contextTokens, editedPath, forEachLine, isWrapper, normalizePath, projectKey, titleFrom, userText, type Entry } from "./jsonl.js";
+import { assistantText, commandOf, contextTokens, editedPath, forEachLine, isWrapper, normalizePath, projectKey, titleFrom, userText, type Entry, type Usage } from "./jsonl.js";
 
-const SCHEMA_VERSION = 3;
+const localDay = (iso: string) => {
+  const d = new Date(iso);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+};
+
+const SCHEMA_VERSION = 4;
 
 export type SessionRow = {
   id: string;
@@ -47,6 +52,13 @@ export class Index {
     this.db.exec(`
       DROP TABLE IF EXISTS sessions;
       DROP TABLE IF EXISTS msgs;
+      DROP TABLE IF EXISTS usage;
+      CREATE TABLE usage (
+        session_id TEXT NOT NULL, day TEXT NOT NULL, project_key TEXT NOT NULL,
+        output_tokens INTEGER NOT NULL DEFAULT 0, input_tokens INTEGER NOT NULL DEFAULT 0,
+        cache_read_tokens INTEGER NOT NULL DEFAULT 0, replies INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (session_id, day)
+      );
       CREATE TABLE sessions (
         id TEXT PRIMARY KEY, file TEXT NOT NULL, project TEXT NOT NULL, project_key TEXT NOT NULL,
         title TEXT NOT NULL DEFAULT '', ai_title TEXT, custom_title TEXT, first_prompt TEXT,
@@ -82,7 +94,10 @@ export class Index {
     if (prev && prev.file === file && prev.size === st.size && prev.mtime === st.mtimeMs) return false;
     const grew = prev && prev.file === file && st.size > prev.size && prev.offset <= st.size;
     const row: SessionRow = grew ? { ...prev } : blank(id, file);
-    if (!grew && prev) this.db.prepare("DELETE FROM msgs WHERE session_id = ?").run(id);
+    if (!grew && prev) {
+      this.db.prepare("DELETE FROM msgs WHERE session_id = ?").run(id);
+      this.db.prepare("DELETE FROM usage WHERE session_id = ?").run(id);
+    }
 
     const start = grew ? prev.offset : 0;
     const fd = fs.openSync(file, "r");
@@ -90,7 +105,28 @@ export class Index {
     let offset = start;
     try {
       this.db.transaction(() => {
-        offset = forEachLine(fd, start, (e) => apply(row, e, (text, role) => insert.run(text, id, e.uuid ?? "", e.timestamp ?? "", role)));
+        const days = new Map<string, { out: number; inp: number; cache: number; n: number }>();
+        offset = forEachLine(fd, start, (e) =>
+          apply(
+            row,
+            e,
+            (text, role) => insert.run(text, id, e.uuid ?? "", e.timestamp ?? "", role),
+            (day, u) => {
+              const d = days.get(day) ?? { out: 0, inp: 0, cache: 0, n: 0 };
+              d.out += u.output_tokens ?? 0;
+              d.inp += (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0);
+              d.cache += u.cache_read_input_tokens ?? 0;
+              d.n++;
+              days.set(day, d);
+            },
+          ),
+        );
+        const up = this.db.prepare(
+          `INSERT INTO usage (session_id, day, project_key, output_tokens, input_tokens, cache_read_tokens, replies) VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT (session_id, day) DO UPDATE SET output_tokens = output_tokens + excluded.output_tokens, input_tokens = input_tokens + excluded.input_tokens,
+             cache_read_tokens = cache_read_tokens + excluded.cache_read_tokens, replies = replies + excluded.replies, project_key = excluded.project_key`,
+        );
+        for (const [day, d] of days) up.run(id, day, row.project_key, d.out, d.inp, d.cache, d.n);
       })();
     } finally {
       fs.closeSync(fd);
@@ -114,7 +150,10 @@ export class Index {
   forget(file: string): boolean {
     const id = path.basename(file, ".jsonl");
     const r = this.db.prepare("DELETE FROM sessions WHERE id = ? AND file = ?").run(id, file);
-    if (r.changes) this.db.prepare("DELETE FROM msgs WHERE session_id = ?").run(id);
+    if (r.changes) {
+      this.db.prepare("DELETE FROM msgs WHERE session_id = ?").run(id);
+      this.db.prepare("DELETE FROM usage WHERE session_id = ?").run(id);
+    }
     return r.changes > 0;
   }
 
@@ -191,7 +230,7 @@ function blank(id: string, file: string): SessionRow {
 }
 
 /** Fold one entry into the session's row; emit searchable text. */
-export function apply(r: SessionRow, e: Entry, emit: (text: string, role: "user" | "assistant") => void) {
+export function apply(r: SessionRow, e: Entry, emit: (text: string, role: "user" | "assistant") => void, usage?: (day: string, u: Usage) => void) {
   if (e.type === "ai-title" && e.aiTitle) r.ai_title = e.aiTitle;
   if (e.type === "custom-title" && e.customTitle) r.custom_title = e.customTitle;
   if (e.isSidechain) return;
@@ -220,6 +259,8 @@ export function apply(r: SessionRow, e: Entry, emit: (text: string, role: "user"
       r.last_msg_id = m.id;
       r.replies++;
       r.output_tokens += m.usage?.output_tokens ?? 0;
+      // Local day, so "today" matches the user's clock.
+      if (m.usage && e.timestamp) usage?.(localDay(e.timestamp), m.usage);
     }
     if (m.model && !m.model.startsWith("<")) r.model = m.model;
     const ctx = contextTokens(m.usage);

@@ -16,7 +16,8 @@ export function tokens(n: number | null | undefined): string {
   if (!n) return "0";
   if (n < 1000) return String(n);
   if (n < 1_000_000) return `${(n / 1000).toFixed(n < 10_000 ? 1 : 0)}k`;
-  return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n < 1_000_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  return `${(n / 1_000_000_000).toFixed(2)}B`;
 }
 
 /** Last folder name, for compact project labels. */
@@ -36,3 +37,9 @@ export const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&
 
 /** FTS snippet markers (\x01…\x02) to <mark>, everything else escaped. */
 export const snippetHtml = (s: string) => escapeHtml(s).replace(/\x01/g, "<mark>").replace(/\x02/g, "</mark>");
+
+export function formatBytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(n < 10240 ? 1 : 0)} KB`;
+  return `${(n / 1024 / 1024).toFixed(1)} MB`;
+}

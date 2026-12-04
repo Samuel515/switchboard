@@ -107,6 +107,10 @@
   </div>
 
   <footer>
+    <div class="links">
+      <button class="mono" class:active={active === "usage"} onclick={go.usage}>Usage</button>
+      <button class="mono" class:active={active === "settings"} onclick={go.settings}>Settings</button>
+    </div>
     {#if status?.indexing}
       <div class="mono muted">Indexing {status.done}/{status.total}</div>
     {/if}
@@ -248,6 +252,19 @@
   }
   .hidden-list li button {
     padding-bottom: 5px;
+  }
+  .links {
+    display: flex;
+    gap: 12px;
+    margin-bottom: 4px;
+  }
+  .links button {
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+  .links button:hover,
+  .links button.active {
+    color: var(--text);
   }
   footer {
     border-top: 1px solid var(--border);

@@ -12,6 +12,8 @@ import { projectKey } from "./jsonl.js";
 import type { PendingPermission } from "./hooks.js";
 
 const RING = 2 * 1024 * 1024;
+/** Marks a queued slash command, which is typed instead of pasted. */
+const CMD = "\u0001cmd:";
 const COLS = 120;
 const ROWS = 36;
 
@@ -104,7 +106,7 @@ export class LiveManager extends EventEmitter {
   }
 
   /** Start a new session (no id) or resume one. Throws LiveError. */
-  start(o: { cwd: string; resume?: string; force?: boolean; addDirs?: string[] }): LiveInfo {
+  start(o: { cwd: string; resume?: string; force?: boolean; addDirs?: string[]; appendSystemPrompt?: string }): LiveInfo {
     const bin = findClaude();
     if (!bin) throw new LiveError("no-claude", "Claude Code wasn't found. Install it, then restart Switchboard.");
     if (!fs.existsSync(o.cwd) || !fs.statSync(o.cwd).isDirectory()) throw new LiveError("bad-cwd", `This folder no longer exists: ${o.cwd}`);
@@ -118,6 +120,7 @@ export class LiveManager extends EventEmitter {
     const id = o.resume ?? crypto.randomUUID();
     const args = o.resume ? ["--resume", id] : ["--session-id", id];
     for (const d of o.addDirs ?? []) if (fs.existsSync(d)) args.push("--add-dir", d);
+    if (o.appendSystemPrompt) args.push("--append-system-prompt", o.appendSystemPrompt);
     const settings = this.opts.settingsFile?.();
     if (settings) args.push("--settings", settings);
     // Test-only extra flags, e.g. a cheaper model for the live integration test.
@@ -255,7 +258,27 @@ export class LiveManager extends EventEmitter {
     return this.info(l);
   }
 
+  /**
+   * A Claude Code slash command such as "/compact keep the API decisions". Typed, not pasted,
+   * so Claude Code reads it as a command. Waits for the input box like a prompt.
+   */
+  command(id: string, text: string): LiveInfo {
+    const l = this.live.get(id);
+    if (!l) throw new LiveError("not-live", "This session isn't live.");
+    if (!/^\/[a-z][\w-]*( [^\r\n]*)?$/i.test(text)) throw new LiveError("not-live", "That isn't a slash command.");
+    return this.send(id, CMD + text);
+  }
+
   private type(l: Live, text: string) {
+    if (text.startsWith(CMD)) {
+      l.proc.write(text.slice(CMD.length));
+      setTimeout(() => this.live.has(l.id) && l.proc.write("\r"), 300);
+      l.state = "running";
+      l.typedAt = Date.now();
+      l.lastActivity = Date.now();
+      this.emit("change", this.info(l));
+      return;
+    }
     // Bracketed paste keeps a multi-line prompt as one message.
     l.proc.write(`\x1b[200~${text.replace(/\r\n/g, "\n")}\x1b[201~`);
     // Enter once the paste has landed. If the text is still in the input box, Enter was missed: press it again.

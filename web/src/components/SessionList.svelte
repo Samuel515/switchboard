@@ -108,6 +108,17 @@
     <button class="btn mono" type="submit">Save</button>
     <button class="btn mono" type="button" onclick={() => (editing = false)}>Cancel</button>
     {#if scope.kind === "project"}
+      <label class="ask"
+        ><input
+          type="checkbox"
+          checked={!scope.project.askOff}
+          onchange={async (e) => {
+            if (scope.kind !== "project") return;
+            await api.setAskOff(scope.project.key, !(e.currentTarget as HTMLInputElement).checked);
+            onchanged();
+          }}
+        /> Ask, don't guess</label
+      >
       <button class="btn mono right" type="button" onclick={toggleHidden}>{scope.project.hidden ? "Show in sidebar" : "Hide from sidebar"}</button>
     {:else}
       <button class="btn mono right danger" type="button" onclick={() => (confirmDelete = true)}>Delete group</button>

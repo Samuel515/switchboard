@@ -5,13 +5,13 @@
   import { go } from "../lib/route.svelte";
   import { capPrompt, live as liveStore, STATE_LABEL } from "../lib/live.svelte";
   import TurnView from "./TurnView.svelte";
-  import Composer from "./Composer.svelte";
+  import PromptBox from "./PromptBox.svelte";
   import Terminal from "./Terminal.svelte";
   import Confirm from "./Confirm.svelte";
   import PermissionCard from "./PermissionCard.svelte";
   import { askForNotifications } from "../lib/notify";
 
-  let { id, uuid, version, changed, onload }: { id: string; uuid?: string; version: number; changed: string[]; onload: (s: Session, files: string[], group: string | null) => void } = $props();
+  let { id, uuid, version, changed, onload }: { id: string; uuid?: string; version: number; changed: string[]; onload: (s: Session, files: string[], group: string | null, prompts: string[]) => void } = $props();
 
   let session = $state<Session | null>(null);
   let turns = $state<Turn[]>([]);
@@ -77,6 +77,22 @@
     askForNotifications();
     return act((force) => api.send(id, text, force));
   };
+
+  const composerHint = $derived(
+    !live
+      ? "Sending resumes this session"
+      : live.state === "running"
+        ? "Claude is working. Your message is sent when it's ready."
+        : live.permission
+          ? "Answer the permission request first. Your message waits until then."
+          : live.state === "needs-you"
+            ? "Answer Claude in the terminal first. Your message waits until then."
+            : live.state === "starting"
+              ? "Starting. Your message is sent when Claude is ready."
+              : live.queued
+                ? `${live.queued} queued`
+                : "",
+  );
   const resume = () => act((force) => api.resume(id, force));
 
   async function stop() {
@@ -104,7 +120,7 @@
       start = p.start;
       total = p.total;
       error = null;
-      onload(p.session, p.files, p.group);
+      onload(p.session, p.files, p.group, promptsOf(turns));
       return p;
     } catch (e) {
       error = (e as Error).message;
@@ -170,7 +186,7 @@
       turns = [...turns.map((t) => fresh.get(t.uuid) ?? t), ...p.turns.filter((t) => !known.has(t.uuid))];
       total = p.total;
       session = p.session;
-      onload(p.session, p.files, p.group);
+      onload(p.session, p.files, p.group, promptsOf(turns));
       await tick();
       if (keep) scroller.scrollTop = scroller.scrollHeight;
     });
@@ -216,6 +232,9 @@
       hits = [];
     }
   }
+
+  /** The user's recent prompts, for tips. */
+  const promptsOf = (ts: Turn[]) => ts.filter((t): t is Extract<Turn, { kind: "user" }> => t.kind === "user" && !t.command).map((t) => t.text).slice(-5);
 
   // Day dividers between turns on different days.
   const dayOf = (t: Turn) => (t.ts ? t.ts.slice(0, 10) : "");
@@ -291,7 +310,7 @@
   <Terminal {id} onclose={() => (terminal = false)} />
 {/if}
 {#if session}
-  <Composer {live} {busy} onsend={sendText} />
+  <PromptBox draftKey={"session:" + id} project={session.project_key} placeholder="Message Claude" {busy} hint={composerHint} onsend={sendText} />
 {/if}
 
 {#if confirm}

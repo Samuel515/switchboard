@@ -1,4 +1,4 @@
-export type Project = { key: string; path: string; sessions: number; last_at: string | null; output_tokens: number; manual: boolean; alias?: string; section?: string; hidden?: boolean };
+export type Project = { key: string; path: string; sessions: number; last_at: string | null; output_tokens: number; manual: boolean; alias?: string; section?: string; hidden?: boolean; askOff?: boolean };
 
 export type Group = { id: string; name: string; alias?: string; primary: string; dirs: string[]; section?: string; sessions: number; last_at: string | null };
 
@@ -125,7 +125,44 @@ export const api = {
   send: (id: string, text: string, force = false) => post<LiveInfo>(`/api/sessions/${id}/send`, { text, force }),
   permission: (id: string, reqId: string, decision: "allow" | "always" | "deny") => post<{ ok: true }>(`/api/sessions/${id}/permission`, { reqId, decision }),
   stop: (id: string, force = false) => post<{ stopped?: boolean; stopping?: boolean }>(`/api/sessions/${id}/stop`, { force }),
+  command: (id: string, command: string, force = false) => post<LiveInfo>(`/api/sessions/${id}/command`, { command, force }),
+  draft: (key: string) => get<{ text: string }>(`/api/drafts/${encodeURIComponent(key)}`).then((r) => r.text),
+  saveDraft: (key: string, text: string) => request<{ ok: true }>("PUT", `/api/drafts/${encodeURIComponent(key)}`, { text }),
+  async attach(project: string, file: File) {
+    const r = await fetch(`/api/attachments?${qs({ project, name: file.name })}`, { method: "POST", credentials: "same-origin", headers: { "content-type": "application/octet-stream" }, body: file });
+    const j = await r.json();
+    if (!r.ok) throw new ApiError(j.error ?? "Upload failed");
+    return j as { path: string; name: string; size: number; kind: "image" | "pdf" | "docx" | "text" | "other" };
+  },
+  convert: (path: string) => post<{ path: string; chars: number; tokens: number; pages?: number; warning?: string }>("/api/attachments/convert", { path }),
+  settings: () => get<Settings>("/api/settings"),
+  saveSettings: (patch: Partial<Settings>) => post<{ ok: true }>("/api/settings", patch),
+  setAskOff: (key: string, askOff: boolean) => post<{ ok: true }>("/api/projects/ask", { key, askOff }),
+  usage: (days = 30) => get<Usage>(`/api/usage?days=${days}`),
+  tips: () => get<Tip[]>("/api/tips"),
 };
+
+export type Settings = {
+  idleMinutes: number;
+  maxLive: number;
+  resumeWithinHours: number;
+  askDontGuess: boolean;
+  askText: string;
+  defaultAskText: string;
+  mutedChecks: string[];
+  tips: boolean;
+  dismissedTips: string[];
+  contextWindows: Record<string, number>;
+};
+
+type Totals = { output: number; input: number; cached: number };
+export type Usage = {
+  byDay: (Totals & { day: string; replies: number })[];
+  byProject: (Totals & { key: string; path: string | null; sessions: number })[];
+  bySession: (Totals & { id: string; title: string | null; project: string | null })[];
+};
+
+export type Tip = { id: string; when: { key: string; op: string; value: string }[]; text: string };
 
 type Msg = { type: string; [k: string]: unknown };
 

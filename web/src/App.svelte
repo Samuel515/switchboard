@@ -11,6 +11,8 @@
   import Workspace from "./components/Workspace.svelte";
   import Palette, { type Command } from "./components/Palette.svelte";
   import AddDialog from "./components/AddDialog.svelte";
+  import UsagePage from "./components/UsagePage.svelte";
+  import SettingsPage from "./components/SettingsPage.svelte";
   import { capPrompt, live } from "./lib/live.svelte";
   import "./lib/notify";
 
@@ -21,6 +23,7 @@
   let current = $state<Session | null>(null);
   let currentGroup = $state<string | null>(null);
   let files = $state<string[]>([]);
+  let prompts = $state<string[]>([]);
   let searchOpen = $state(false);
   let paletteOpen = $state(false);
   let addOpen = $state(false);
@@ -52,7 +55,7 @@
     if (r.kind === "session") return currentGroup ? { kind: "group", id: currentGroup } : current ? { kind: "project", key: current.project_key } : null;
     return null;
   });
-  const active = $derived(route.current.kind === "workspace" || route.current.kind === "home" ? "workspace" : scope ? (scope.kind === "group" ? scope.id : scope.key) : null);
+  const active = $derived(route.current.kind === "usage" || route.current.kind === "settings" ? route.current.kind : route.current.kind === "workspace" || route.current.kind === "home" ? "workspace" : scope ? (scope.kind === "group" ? scope.id : scope.key) : null);
   const project = $derived(scope?.kind === "project" ? (projects.find((p) => p.key === scope.key) ?? null) : null);
   const group = $derived(scope?.kind === "group" ? (groups.find((g) => g.id === scope.id) ?? null) : null);
   const sections = $derived([...new Set([...projects.map((p) => p.section), ...groups.map((g) => g.section)].filter((s): s is string => !!s))].sort());
@@ -106,6 +109,8 @@
       { id: "ws", label: "Open workspace", run: go.workspace },
       { id: "search", label: "Search all sessions", hint: "Ctrl+Shift+F", run: () => (searchOpen = true) },
       { id: "add", label: "Add folder or group", run: () => (addOpen = true) },
+      { id: "usage", label: "Usage", run: go.usage },
+      { id: "settings", label: "Settings", run: go.settings },
       { id: "inspector", label: "Toggle inspector", hint: "Ctrl+.", run: () => (inspector = !inspector) },
     ];
     if (route.current.kind === "session" && live.byId[route.current.id])
@@ -145,8 +150,12 @@
       <div class="empty"><p>{error}</p></div>
     {:else if route.current.kind === "session"}
       {#key route.current.id}
-        <SessionView id={route.current.id} uuid={route.current.uuid} {version} {changed} onload={(s, f, g) => ((current = s), (files = f), (currentGroup = g))} />
+        <SessionView id={route.current.id} uuid={route.current.uuid} {version} {changed} onload={(s, f, g, ps) => ((current = s), (files = f), (currentGroup = g), (prompts = ps))} />
       {/key}
+    {:else if route.current.kind === "usage"}
+      <UsagePage />
+    {:else if route.current.kind === "settings"}
+      <SettingsPage />
     {:else if route.current.kind === "workspace" || route.current.kind === "home"}
       <Workspace {projects} {groups} bind:target />
     {:else if project}
@@ -168,7 +177,7 @@
   </main>
 
   {#if inspector && route.current.kind === "session" && current}
-    <Inspector session={current} {files} />
+    <Inspector session={current} {files} group={currentGroup} {prompts} />
   {/if}
 </div>
 
