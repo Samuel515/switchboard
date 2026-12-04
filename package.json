@@ -1,0 +1,52 @@
+{
+  "name": "switchboard",
+  "version": "0.1.0",
+  "description": "A local browser workspace for your Claude Code sessions.",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "switchboard": "bin/switchboard.js"
+  },
+  "files": [
+    "bin",
+    "dist",
+    "tips"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev:server": "tsx watch server/index.ts --dev",
+    "dev:web": "vite --config web/vite.config.ts",
+    "build": "vite build --config web/vite.config.ts && tsc -p server",
+    "start": "node bin/switchboard.js",
+    "test": "vitest run",
+    "check": "tsc -p server --noEmit && svelte-check --workspace web --tsconfig ./web/tsconfig.json"
+  },
+  "dependencies": {
+    "@fastify/cookie": "^11.1.5",
+    "@fastify/static": "^11.0.0",
+    "@fastify/websocket": "^11.3.8",
+    "better-sqlite3": "^13.2.0",
+    "chokidar": "^6.0.0",
+    "fastify": "^5.12.8",
+    "open": "^11.0.4"
+  },
+  "devDependencies": {
+    "@fontsource/ibm-plex-mono": "^5.3.0",
+    "@fontsource/ibm-plex-sans": "^5.3.0",
+    "@sveltejs/vite-plugin-svelte": "^7.3.3",
+    "@tanstack/svelte-virtual": "^3.13.58",
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/node": "^26.6.11",
+    "dompurify": "^3.5.1",
+    "lucide-svelte": "^1.0.1",
+    "marked": "^18.4.0",
+    "svelte": "^5.60.1",
+    "svelte-check": "^4.7.9",
+    "tsx": "^4.23.15",
+    "typescript": "^5.9.3",
+    "vite": "^8.4.1",
+    "vitest": "^5.1.2"
+  }
+}
