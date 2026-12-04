@@ -16,6 +16,7 @@
   let searchOpen = $state(false);
   let inspector = $state(true);
   let version = $state(0); // bumps when the index reports changes
+  let changed = $state<string[]>([]);
   let error = $state<string | null>(null);
 
   const projectKey = $derived(
@@ -44,6 +45,7 @@
     connect((m) => {
       if (m.type === "status") status = status ? { ...status, ...(m as object) } : status;
       if (m.type === "sessions-changed") {
+        changed = (m.ids as string[]) ?? [];
         version++;
         loadProjects();
       }
@@ -77,7 +79,7 @@
       <div class="empty"><p>{error}</p></div>
     {:else if route.current.kind === "session"}
       {#key route.current.id}
-        <SessionView id={route.current.id} uuid={route.current.uuid} {version} onload={(s, f) => ((current = s), (files = f))} />
+        <SessionView id={route.current.id} uuid={route.current.uuid} {version} {changed} onload={(s, f) => ((current = s), (files = f))} />
       {/key}
     {:else if project}
       <SessionList {project} {sessions} />

@@ -5,7 +5,7 @@
   import { go } from "../lib/route.svelte";
   import TurnView from "./TurnView.svelte";
 
-  let { id, uuid, version, onload }: { id: string; uuid?: string; version: number; onload: (s: Session, files: string[]) => void } = $props();
+  let { id, uuid, version, changed, onload }: { id: string; uuid?: string; version: number; changed: string[]; onload: (s: Session, files: string[]) => void } = $props();
 
   let session = $state<Session | null>(null);
   let turns = $state<Turn[]>([]);
@@ -98,6 +98,7 @@
   $effect(() => {
     if (version === lastVersion) return;
     lastVersion = version;
+    if (!untrack(() => changed).includes(id)) return;
     api.page(id, { before: undefined }).then(async (p) => {
       if (p.total === total) return;
       const keep = atBottom;

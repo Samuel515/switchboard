@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Index } from "../server/indexer.js";
-import { buildFromText, summarize } from "../server/transcript.js";
+import { buildFromText, readTranscript, summarize } from "../server/transcript.js";
 import { ftsQuery, search } from "../server/search.js";
 import { normalizePath, projectKey } from "../server/jsonl.js";
 
@@ -86,6 +86,17 @@ describe("indexer", () => {
 
 describe("transcript", () => {
   const tr = buildFromText(fixture);
+
+  it("extends a growing transcript instead of rebuilding it", () => {
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "sb-tr-")), `${ID}.jsonl`);
+    const lines = fixture.split("\n");
+    fs.writeFileSync(file, lines.slice(0, 6).join("\n") + "\n" + lines[6]!.slice(0, 30)); // half-written last line
+    const first = readTranscript(file);
+    expect(first.turns).toHaveLength(2);
+    fs.writeFileSync(file, fixture);
+    const grown = readTranscript(file);
+    expect(JSON.stringify(grown.turns)).toBe(JSON.stringify(tr.turns));
+  });
 
   it("merges Claude's replies between prompts into one turn", () => {
     expect(tr.turns.map((x) => x.kind)).toEqual(["user", "assistant", "event", "user", "user"]);

@@ -24,7 +24,16 @@ const same = (a: string, b: string) => {
   return x.length === y.length && crypto.timingSafeEqual(x, y);
 };
 
+// The page will be able to send input to Claude, so script injection must not run.
+// Also stops Markdown images in transcripts from loading remote URLs.
+const CSP = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+
 export function guard(app: FastifyInstance, token: string, port: () => number) {
+  app.addHook("onSend", async (_req, reply) => {
+    reply.header("Content-Security-Policy", CSP);
+    reply.header("X-Content-Type-Options", "nosniff");
+    reply.header("Referrer-Policy", "no-referrer");
+  });
   app.addHook("onRequest", async (req: FastifyRequest, reply: FastifyReply) => {
     const p = port();
     const hosts = [`127.0.0.1:${p}`, `localhost:${p}`];

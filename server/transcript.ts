@@ -1,7 +1,7 @@
 // A session transcript as turns for the chat view. Built from the JSONL only,
 // so past and live sessions render the same way.
 import fs from "node:fs";
-import { commandOf, contextTokens, isWrapper, parseLine, readEntries, type Block, type Entry } from "./jsonl.js";
+import { commandOf, contextTokens, forEachLine, isWrapper, parseLine, readEntries, type Block, type Entry } from "./jsonl.js";
 
 const MAX_OUTPUT = 20_000;
 
@@ -25,29 +25,51 @@ export type Turn =
 /** `at` maps every entry uuid (search hits point at these) to its turn's index. */
 export type Transcript = { turns: Turn[]; files: string[]; at: Map<string, number> };
 
-const cache = new Map<string, { key: string; value: Transcript }>();
+// Built transcripts are kept briefly for paging, then dropped to keep the server small.
+// A transcript that grew is extended from the last offset instead of rebuilt.
+type Cached = { builder: Builder; offset: number; size: number; mtime: number; used: number };
+const cache = new Map<string, Cached>();
+const TTL = 60_000;
+setInterval(() => {
+  for (const [f, c] of cache) if (Date.now() - c.used > TTL) cache.delete(f);
+}, 15_000).unref();
 
 export function readTranscript(file: string): Transcript {
   const st = fs.statSync(file);
-  const key = `${st.size}:${st.mtimeMs}`;
-  const hit = cache.get(file);
-  if (hit && hit.key === key) return hit.value;
-  const value = build((fn) => readEntries(file, fn));
-  cache.set(file, { key, value });
-  if (cache.size > 3) cache.delete(cache.keys().next().value!);
-  return value;
+  let c = cache.get(file);
+  if (c && (st.size < c.size || (st.size === c.size && st.mtimeMs !== c.mtime))) c = undefined; // rewritten
+  if (!c) {
+    c = { builder: createBuilder(), offset: 0, size: 0, mtime: 0, used: 0 };
+    cache.set(file, c);
+    if (cache.size > 3) cache.delete(cache.keys().next().value!);
+  }
+  if (st.size > c.offset) {
+    const fd = fs.openSync(file, "r");
+    try {
+      c.offset = forEachLine(fd, c.offset, c.builder.add);
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
+  c.size = st.size;
+  c.mtime = st.mtimeMs;
+  c.used = Date.now();
+  return c.builder.result();
 }
 
 /** For tests: build from JSONL text. */
-export const buildFromText = (src: string) =>
-  build((fn) => {
-    for (const line of src.split("\n")) {
-      const e = parseLine(line);
-      if (e) fn(e);
-    }
-  });
+export const buildFromText = (src: string) => {
+  const b = createBuilder();
+  for (const line of src.split("\n")) {
+    const e = parseLine(line);
+    if (e) b.add(e);
+  }
+  return b.result();
+};
 
-export function build(feed: (fn: (e: Entry) => void) => void): Transcript {
+type Builder = { add: (e: Entry) => void; result: () => Transcript };
+
+export function createBuilder(): Builder {
   const turns: Turn[] = [];
   const tools = new Map<string, ToolView>();
   const files = new Set<string>();
@@ -55,11 +77,13 @@ export function build(feed: (fn: (e: Entry) => void) => void): Transcript {
   // Everything Claude does between two prompts is one turn: its replies, tool calls and results.
   let current: Extract<Turn, { kind: "assistant" }> | null = null;
 
-  feed((e) => {
-    step(e);
-    if (e.uuid && turns.length) at.set(e.uuid, turns.length - 1);
-  });
-  return { turns, files: [...files], at };
+  return {
+    add: (e) => {
+      step(e);
+      if (e.uuid && turns.length) at.set(e.uuid, turns.length - 1);
+    },
+    result: () => ({ turns, files: [...files], at }),
+  };
 
   function step(e: Entry): void {
     if (e.isSidechain) return;
