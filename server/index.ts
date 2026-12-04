@@ -12,6 +12,10 @@ import { guard, loadToken } from "./security.js";
 import { readTranscript, toolOutput } from "./transcript.js";
 import { search } from "./search.js";
 import { retention } from "./claude-settings.js";
+import { LiveError, LiveManager, runningElsewhere, type LiveInfo } from "./live.js";
+import { loadConfig } from "./config.js";
+import { findClaude } from "./claude-bin.js";
+import { normalizePath, projectKey } from "./jsonl.js";
 
 export type StartOptions = { port?: number; open?: boolean };
 
@@ -32,7 +36,8 @@ export async function start(opts: StartOptions = {}) {
 
   // ---------- indexing ----------
   const status = { indexing: true, done: 0, total: 0 };
-  const sockets = new Set<{ send: (s: string) => void; close: () => void }>();
+  type Client = { send: (s: string) => void; close: () => void; attached?: string };
+  const sockets = new Set<Client>();
   let watcher: ReturnType<typeof chokidar.watch> | null = null;
   let stopped = false;
   const broadcast = (msg: object) => {
@@ -40,10 +45,24 @@ export async function start(opts: StartOptions = {}) {
     for (const ws of sockets) ws.send(s);
   };
 
+  // ---------- live sessions ----------
+  const config = loadConfig();
+  const live = new LiveManager(() => config);
+  live.on("change", () => broadcast({ type: "live", list: live.list() }));
+  live.on("data", (id: string, data: string) => {
+    const s = JSON.stringify({ type: "term", id, data });
+    for (const ws of sockets) if (ws.attached === id) ws.send(s);
+  });
+  live.on("exit", (id: string) => {
+    // The transcript's last lines may land just before exit.
+    const row = index.get(id);
+    if (row) queue(row.file);
+  });
+
   const pending = new Set<string>();
   let flushTimer: NodeJS.Timeout | null = null;
   const queue = (file: string) => {
-    if (!isTranscriptName(path.basename(file))) return;
+    if (stopped || !isTranscriptName(path.basename(file))) return;
     pending.add(file);
     flushTimer ??= setTimeout(() => {
       flushTimer = null;
@@ -76,6 +95,8 @@ export async function start(opts: StartOptions = {}) {
   // Turns come in pages: the newest `limit` by default, `before` for older ones, `around` to land on a search hit.
   app.get<{ Params: { id: string }; Querystring: { limit?: string; before?: string; around?: string } }>("/api/sessions/:id", async (req, reply) => {
     const s = index.get(req.params.id);
+    const l = live.get(req.params.id);
+    if (!s && l) return { session: liveRow(l), files: [], total: 0, start: 0, turns: [], live: l };
     if (!s) return reply.code(404).send({ error: "No such session. Claude Code's cleanup may have deleted it." });
     let t;
     try {
@@ -95,7 +116,7 @@ export async function start(opts: StartOptions = {}) {
       }
     }
     const start = Math.max(0, end - limit);
-    return { session: s, files: t.files, total, start, focus, turns: t.turns.slice(start, end) };
+    return { session: s, files: t.files, total, start, focus, turns: t.turns.slice(start, end), live: l ?? null };
   });
 
   app.get<{ Params: { id: string; tool: string } }>("/api/sessions/:id/tools/:tool", async (req, reply) => {
@@ -110,10 +131,93 @@ export async function start(opts: StartOptions = {}) {
     return search(index.db, { q: q.q, project: q.project || undefined, session: q.session || undefined, limit: q.session ? 500 : 80, edits: q.edits === "1", from: q.from || undefined, to: q.to || undefined, model: q.model || undefined });
   });
 
+  // ---------- live session API ----------
+  const fail = (reply: { code: (n: number) => { send: (b: unknown) => unknown } }, e: unknown) => {
+    if (e instanceof LiveError) return reply.code(e.code === "no-claude" || e.code === "bad-cwd" ? 400 : 409).send({ error: e.message, code: e.code, detail: e.detail });
+    throw e;
+  };
+
+  app.get("/api/live", async () => {
+    const bin = findClaude();
+    return { list: live.list(), claude: bin ? { path: bin.path, source: bin.source, version: bin.version } : null, config };
+  });
+
+  app.post<{ Body: { cwd?: string } }>("/api/sessions/new", async (req, reply) => {
+    const cwd = typeof req.body?.cwd === "string" ? normalizePath(req.body.cwd) : "";
+    if (!cwd) return reply.code(400).send({ error: "No folder given." });
+    try {
+      return live.start({ cwd });
+    } catch (e) {
+      return fail(reply, e);
+    }
+  });
+
+  /** Resume, after checking the session isn't open in VS Code, the desktop app or a terminal. */
+  async function resume(id: string, force: boolean): Promise<LiveInfo> {
+    if (live.isLive(id)) return live.get(id)!;
+    const row = index.get(id);
+    if (!row) throw new LiveError("not-live", "No such session.");
+    if (!force) {
+      const elsewhere = (await runningElsewhere()).find((x) => x.sessionId === id);
+      const recent = Date.now() - row.mtime < 60_000;
+      if (elsewhere || recent) {
+        throw new LiveError(
+          "elsewhere",
+          elsewhere
+            ? "This session is open somewhere else (VS Code, the desktop app or a terminal). Two copies writing one session can damage it."
+            : "This session changed less than a minute ago, so it may be open somewhere else. Two copies writing one session can damage it.",
+          { pid: elsewhere?.pid, status: elsewhere?.status },
+        );
+      }
+    }
+    return live.start({ cwd: row.project, resume: id });
+  }
+
+  app.post<{ Params: { id: string }; Body: { force?: boolean } }>("/api/sessions/:id/resume", async (req, reply) => {
+    try {
+      return await resume(req.params.id, Boolean(req.body?.force));
+    } catch (e) {
+      return fail(reply, e);
+    }
+  });
+
+  app.post<{ Params: { id: string }; Body: { text?: string; force?: boolean } }>("/api/sessions/:id/send", async (req, reply) => {
+    const text = typeof req.body?.text === "string" ? req.body.text.trim() : "";
+    if (!text) return reply.code(400).send({ error: "Nothing to send." });
+    try {
+      await resume(req.params.id, Boolean(req.body?.force));
+      return live.send(req.params.id, text);
+    } catch (e) {
+      return fail(reply, e);
+    }
+  });
+
+  app.post<{ Params: { id: string }; Body: { force?: boolean } }>("/api/sessions/:id/stop", async (req, reply) => {
+    const l = live.get(req.params.id);
+    if (!l) return { stopped: true };
+    if (!live.stop(req.params.id, { force: Boolean(req.body?.force) })) return reply.code(409).send({ error: "Claude is in the middle of a turn.", code: "running" });
+    return { stopping: true };
+  });
+
   app.get("/ws", { websocket: true }, (socket) => {
-    const ws = { send: (s: string) => socket.send(s), close: () => socket.terminate() };
+    const ws: Client = { send: (s: string) => socket.send(s), close: () => socket.terminate() };
     sockets.add(ws);
     socket.send(JSON.stringify({ type: "status", ...status }));
+    socket.send(JSON.stringify({ type: "live", list: live.list() }));
+    socket.on("message", (raw: Buffer) => {
+      let m: { type?: string; id?: string; data?: string; cols?: number; rows?: number };
+      try {
+        m = JSON.parse(raw.toString());
+      } catch {
+        return;
+      }
+      if (m.type === "attach" && typeof m.id === "string") {
+        ws.attached = m.id;
+        socket.send(JSON.stringify({ type: "term-reset", id: m.id, data: live.replay(m.id), size: live.size(m.id) ?? null }));
+      } else if (m.type === "detach") ws.attached = undefined;
+      else if (m.type === "input" && m.id && typeof m.data === "string" && m.id === ws.attached) live.input(m.id, m.data);
+      else if (m.type === "resize" && m.id && m.id === ws.attached) live.resize(m.id, Number(m.cols), Number(m.rows));
+    });
     socket.on("close", () => sockets.delete(ws));
   });
 
@@ -152,6 +256,8 @@ export async function start(opts: StartOptions = {}) {
 
   const stop = async () => {
     stopped = true;
+    await live.stopAll();
+    if (flushTimer) clearTimeout(flushTimer);
     await watcher?.close();
     for (const ws of sockets) ws.close();
     // A clean close can wait on upgraded sockets; don't let quitting hang on them.
@@ -161,6 +267,26 @@ export async function start(opts: StartOptions = {}) {
     index.close();
   };
   return { url, port, stop };
+}
+
+/** A session that's live but has no transcript yet (no prompt sent). */
+function liveRow(l: LiveInfo) {
+  return {
+    id: l.id,
+    project: normalizePath(l.cwd),
+    project_key: projectKey(l.cwd),
+    title: "New session",
+    started_at: new Date(l.startedAt).toISOString(),
+    last_at: new Date(l.startedAt).toISOString(),
+    prompts: 0,
+    replies: 0,
+    model: null,
+    git_branch: null,
+    entrypoint: "cli",
+    output_tokens: 0,
+    context_tokens: 0,
+    has_edits: 0,
+  };
 }
 
 function log(msg: string) {

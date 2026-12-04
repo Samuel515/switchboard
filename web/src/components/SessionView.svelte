@@ -1,9 +1,13 @@
 <script lang="ts">
   import { onMount, tick, untrack } from "svelte";
-  import { api, type Page, type Session, type Turn, type Hit } from "../lib/api";
+  import { api, ApiError, type LiveInfo, type Page, type Session, type Turn, type Hit } from "../lib/api";
   import { base, day } from "../lib/format";
   import { go } from "../lib/route.svelte";
+  import { capPrompt, live as liveStore, STATE_LABEL } from "../lib/live.svelte";
   import TurnView from "./TurnView.svelte";
+  import Composer from "./Composer.svelte";
+  import Terminal from "./Terminal.svelte";
+  import Confirm from "./Confirm.svelte";
 
   let { id, uuid, version, changed, onload }: { id: string; uuid?: string; version: number; changed: string[]; onload: (s: Session, files: string[]) => void } = $props();
 
@@ -24,6 +28,58 @@
   let findInput = $state<HTMLInputElement>();
   let highlight = $state<string | null>(null);
   let lastFindQ = $state("");
+
+  // ---------- live ----------
+  const live = $derived(liveStore.byId[id] ?? null);
+  let terminal = $state(false);
+  let busy = $state(false);
+  let notice = $state<string | null>(null);
+  let confirm = $state<{ title: string; body: string; confirm: string; danger?: boolean; run: () => void } | null>(null);
+
+  // Claude Code is asking something only the terminal can answer: open it.
+  let lastState: string | undefined;
+  $effect(() => {
+    const st = live?.state;
+    if (st === "needs-you" && lastState !== "needs-you") terminal = true;
+    lastState = st;
+  });
+
+  /** Runs a live action; "open elsewhere" asks first, then retries with force. */
+  async function act(f: (force: boolean) => Promise<unknown>, force = false): Promise<boolean> {
+    busy = true;
+    notice = null;
+    try {
+      await f(force);
+      return true;
+    } catch (e) {
+      const err = e as ApiError;
+      if (err.code === "elsewhere") {
+        confirm = {
+          title: "This session may be open elsewhere",
+          body: err.message + " Close it there first, or continue anyway.",
+          confirm: "Continue anyway",
+          danger: true,
+          run: () => act(f, true),
+        };
+      } else if (err.code === "cap") {
+        capPrompt.current = { message: err.message, idle: (err.detail as { idle?: LiveInfo[] })?.idle ?? [], retry: () => act(f, force) };
+      } else notice = err.message;
+      return false;
+    } finally {
+      busy = false;
+    }
+  }
+
+  const sendText = (text: string) => act((force) => api.send(id, text, force));
+  const resume = () => act((force) => api.resume(id, force));
+
+  async function stop() {
+    if (live?.state === "running") {
+      confirm = { title: "Stop while Claude is working?", body: "Claude is in the middle of a turn. Stopping now interrupts it. You can resume the session later.", confirm: "Stop now", danger: true, run: () => act(() => api.stop(id, true)) };
+      return;
+    }
+    await act(() => api.stop(id));
+  }
 
   function onFindKey(e: KeyboardEvent) {
     if (e.key !== "Enter") return;
@@ -133,6 +189,11 @@
   }
 
   function onKey(e: KeyboardEvent) {
+    if (e.ctrlKey && e.key === "`") {
+      e.preventDefault();
+      if (live) terminal = !terminal;
+      return;
+    }
     if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "f") {
       e.preventDefault();
       findOpen = true;
@@ -154,9 +215,27 @@
     <button class="crumb" onclick={() => go.project(session!.project_key)}>{base(session.project)}</button>
     <span class="faint">·</span>
     <span class="title">{session.title}</span>
-    <span class="state mono faint">not live</span>
+    <span class="state mono" data-state={live?.state ?? "off"}>
+      <span class="dot" aria-hidden="true"></span>{live ? STATE_LABEL[live.state] : "not live"}{live?.mode ? ` · ${live.mode} mode` : ""}
+    </span>
+    {#if live}
+      <button class="action mono" onclick={() => (terminal = !terminal)} aria-pressed={terminal} title="Ctrl+`">Terminal</button>
+      <button class="action mono" onclick={stop} disabled={busy}>Stop</button>
+    {:else}
+      <button class="action mono" onclick={resume} disabled={busy}>Resume</button>
+    {/if}
   {/if}
 </div>
+
+{#if live?.state === "needs-you"}
+  <div class="banner">
+    <span class="dot" aria-hidden="true"></span>
+    Claude Code is asking something in the terminal{live.question ? `: ${live.question}` : "."}
+  </div>
+{/if}
+{#if notice}
+  <div class="banner error" role="alert">{notice} <button class="mono" onclick={() => (notice = null)}>Dismiss</button></div>
+{/if}
 
 {#if findOpen}
   <div class="find">
@@ -182,10 +261,32 @@
       <TurnView turn={t} sessionId={id} highlighted={highlight === t.uuid} />
     {/each}
     {#if session && !turns.length}
-      <p class="msg muted">This session has no messages yet.</p>
+      <p class="msg muted">{live ? "Send a message to start." : "This session has no messages yet."}</p>
     {/if}
   {/if}
 </div>
+
+{#if terminal && live}
+  <Terminal {id} onclose={() => (terminal = false)} />
+{/if}
+{#if session}
+  <Composer {live} {busy} onsend={sendText} />
+{/if}
+
+{#if confirm}
+  <Confirm
+    title={confirm.title}
+    body={confirm.body}
+    confirm={confirm.confirm}
+    danger={confirm.danger}
+    oncancel={() => (confirm = null)}
+    onconfirm={() => {
+      const run = confirm!.run;
+      confirm = null;
+      run();
+    }}
+  />
+{/if}
 
 <style>
   .bar {
@@ -212,6 +313,76 @@
   }
   .state {
     font-size: 11px;
+    color: var(--faint);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    white-space: nowrap;
+  }
+  .dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--faint);
+    flex-shrink: 0;
+  }
+  .state[data-state="running"],
+  .state[data-state="starting"] {
+    color: var(--accent);
+  }
+  .state[data-state="running"] .dot,
+  .state[data-state="starting"] .dot {
+    background: var(--accent);
+    animation: pulse 1.6s ease-in-out infinite;
+  }
+  .state[data-state="idle"] {
+    color: var(--muted);
+  }
+  .state[data-state="idle"] .dot {
+    background: var(--muted);
+  }
+  .state[data-state="needs-you"] {
+    color: var(--accent);
+  }
+  .state[data-state="needs-you"] .dot {
+    background: var(--accent);
+  }
+  @keyframes pulse {
+    50% {
+      opacity: 0.35;
+    }
+  }
+  .action {
+    font-size: 11px;
+    color: var(--muted);
+    border: 1px solid var(--border);
+    border-radius: var(--r-control);
+    padding: 3px 9px;
+  }
+  .action:hover:not(:disabled),
+  .action[aria-pressed="true"] {
+    color: var(--text);
+    border-color: var(--border-strong);
+  }
+  .banner {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 20px;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface);
+    font-size: 12.5px;
+  }
+  .banner .dot {
+    background: var(--accent);
+  }
+  .banner.error {
+    color: var(--danger);
+  }
+  .banner button {
+    margin-left: auto;
+    font-size: 11px;
+    color: var(--muted);
   }
   .find {
     display: flex;

@@ -33,23 +33,50 @@ export type Turn =
   | { kind: "assistant"; uuid: string; ts: string; model?: string; parts: Part[]; context?: number }
   | { kind: "event"; uuid: string; ts: string; text: string };
 
-export type Page = { session: Session; files: string[]; total: number; start: number; focus?: string; turns: Turn[] };
+export type LiveState = "starting" | "running" | "idle" | "needs-you" | "exited";
+
+export type LiveInfo = { id: string; cwd: string; key: string; pid: number; state: LiveState; mode?: string; question?: string; startedAt: number; lastActivity: number; queued: number };
+
+export type Page = { session: Session; files: string[]; total: number; start: number; focus?: string; turns: Turn[]; live: LiveInfo | null };
+
+/** A refused live action: "elsewhere" and "cap" can be retried after the user decides. */
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    public code?: string,
+    public detail?: unknown,
+  ) {
+    super(message);
+  }
+}
 
 export type Hit = { session_id: string; uuid: string; ts: string; role: string; snippet: string; title: string; project: string; project_key: string; last_at: string };
 
 export type Status = { indexing: boolean; done: number; total: number; retention: { days: number; isDefault: boolean }; projectsDir: string; dataDir: string };
 
-async function get<T>(url: string): Promise<T> {
-  const r = await fetch(url, { credentials: "same-origin" });
+async function request<T>(method: string, url: string, body?: unknown): Promise<T> {
+  const r = await fetch(url, {
+    method,
+    credentials: "same-origin",
+    headers: body === undefined ? undefined : { "content-type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
   if (!r.ok) {
     let msg = `${r.status} ${r.statusText}`;
+    let code: string | undefined;
+    let detail: unknown;
     try {
-      msg = (await r.json()).error ?? msg;
+      const j = await r.json();
+      msg = j.error ?? msg;
+      code = j.code;
+      detail = j.detail;
     } catch {}
-    throw new Error(msg);
+    throw new ApiError(msg, code, detail);
   }
   return r.json() as Promise<T>;
 }
+const get = <T>(url: string) => request<T>("GET", url);
+const post = <T>(url: string, body: unknown = {}) => request<T>("POST", url, body);
 
 const qs = (o: Record<string, string | number | undefined | boolean>) =>
   new URLSearchParams(Object.entries(o).filter(([, v]) => v !== undefined && v !== "" && v !== false).map(([k, v]) => [k, String(v === true ? 1 : v)])).toString();
@@ -61,16 +88,47 @@ export const api = {
   page: (id: string, o: { before?: number; around?: string } = {}) => get<Page>(`/api/sessions/${id}?${qs(o)}`),
   tool: (id: string, tool: string) => get<{ text: string }>(`/api/sessions/${id}/tools/${tool}`),
   search: (o: { q: string; project?: string; session?: string; edits?: boolean }) => get<Hit[]>(`/api/search?${qs(o)}`),
+  live: () => get<{ list: LiveInfo[]; claude: { path: string; source: string; version?: string } | null; config: { idleMinutes: number; maxLive: number } }>("/api/live"),
+  newSession: (cwd: string) => post<LiveInfo>("/api/sessions/new", { cwd }),
+  resume: (id: string, force = false) => post<LiveInfo>(`/api/sessions/${id}/resume`, { force }),
+  send: (id: string, text: string, force = false) => post<LiveInfo>(`/api/sessions/${id}/send`, { text, force }),
+  stop: (id: string, force = false) => post<{ stopped?: boolean; stopping?: boolean }>(`/api/sessions/${id}/stop`, { force }),
 };
 
-/** Server pushes: index progress and changed sessions. Reconnects. */
-export function connect(on: (msg: { type: string; [k: string]: unknown }) => void) {
+type Msg = { type: string; [k: string]: unknown };
+
+/** One WebSocket for server pushes (index, live state, terminal output) and terminal input. Reconnects. */
+export const socket = (() => {
+  const handlers = new Set<(m: Msg) => void>();
+  const onOpen = new Set<() => void>();
+  let ws: WebSocket | null = null;
   let delay = 500;
   const open = () => {
-    const ws = new WebSocket(`ws://${location.host}/ws`);
-    ws.onmessage = (e) => on(JSON.parse(e.data));
-    ws.onopen = () => (delay = 500);
+    ws = new WebSocket(`ws://${location.host}/ws`);
+    ws.onmessage = (e) => {
+      const m = JSON.parse(e.data) as Msg;
+      for (const h of handlers) h(m);
+    };
+    ws.onopen = () => {
+      delay = 500;
+      for (const f of onOpen) f();
+    };
     ws.onclose = () => setTimeout(open, (delay = Math.min(delay * 2, 8000)));
   };
   open();
-}
+  return {
+    on(h: (m: Msg) => void) {
+      handlers.add(h);
+      return () => handlers.delete(h);
+    },
+    /** Runs now if connected, and again after every reconnect. */
+    onOpen(f: () => void) {
+      onOpen.add(f);
+      if (ws?.readyState === WebSocket.OPEN) f();
+      return () => onOpen.delete(f);
+    },
+    send(m: object) {
+      if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m));
+    },
+  };
+})();

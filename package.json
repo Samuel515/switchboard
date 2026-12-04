@@ -27,9 +27,11 @@
     "@fastify/cookie": "^11.1.5",
     "@fastify/static": "^11.0.0",
     "@fastify/websocket": "^11.3.8",
+    "@xterm/headless": "^6.0.0",
     "better-sqlite3": "^13.2.0",
     "chokidar": "^6.0.0",
     "fastify": "^5.12.8",
+    "node-pty": "^1.1.0",
     "open": "^11.0.4"
   },
   "devDependencies": {
@@ -39,14 +41,19 @@
     "@tanstack/svelte-virtual": "^3.13.58",
     "@types/better-sqlite3": "^9.6.0",
     "@types/node": "^26.6.11",
+    "@types/ws": "^8.18.2",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
     "dompurify": "^3.5.1",
     "lucide-svelte": "^1.0.1",
     "marked": "^18.4.0",
+    "playwright-core": "^1.65.2",
     "svelte": "^5.60.1",
     "svelte-check": "^4.7.9",
     "tsx": "^4.23.15",
     "typescript": "^5.9.3",
     "vite": "^8.4.1",
-    "vitest": "^5.1.2"
+    "vitest": "^5.1.2",
+    "ws": "^8.23.1"
   }
 }

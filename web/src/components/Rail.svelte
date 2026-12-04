@@ -2,6 +2,9 @@
   import type { Project, Status } from "../lib/api";
   import { ago, base, parent } from "../lib/format";
   import { go } from "../lib/route.svelte";
+  import { live, projectState } from "../lib/live.svelte";
+
+  const liveCount = $derived(Object.keys(live.byId).length);
 
   let { projects, status, active, onsearch }: { projects: Project[]; status: Status | null; active: string | null; onsearch: () => void } = $props();
 </script>
@@ -20,9 +23,10 @@
     <div class="label">Projects</div>
     <ul>
       {#each projects as p (p.key)}
+        {@const st = projectState(p.key)}
         <li>
           <button class:active={p.key === active} onclick={() => go.project(p.key)} title={p.path}>
-            <span class="glyph" aria-label="Not live">○</span>
+            <span class="glyph" data-st={st} aria-label={st === "running" ? "Running" : st === "waiting" ? "Waiting for you" : "Not live"}>{st === "running" ? "●" : st === "waiting" ? "◐" : "○"}</span>
             <span class="name">{base(p.path)}</span>
             <span class="when mono">{ago(p.last_at)}</span>
           </button>
@@ -33,6 +37,7 @@
   </div>
 
   <footer>
+    {#if liveCount}<div class="mono muted">{liveCount} live {liveCount === 1 ? "session" : "sessions"}</div>{/if}
     {#if status?.indexing}
       <div class="mono muted">Indexing {status.done}/{status.total}</div>
     {/if}
@@ -119,6 +124,12 @@
   .glyph {
     color: var(--faint);
     font-size: 11px;
+  }
+  .glyph[data-st="running"] {
+    color: var(--accent);
+  }
+  .glyph[data-st="waiting"] {
+    color: var(--muted);
   }
   .name {
     color: var(--muted);

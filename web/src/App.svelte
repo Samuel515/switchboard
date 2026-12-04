@@ -1,12 +1,14 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { api, connect, type Project, type Session, type Status } from "./lib/api";
+  import { api, socket, type Project, type Session, type Status } from "./lib/api";
   import { route, go } from "./lib/route.svelte";
   import Rail from "./components/Rail.svelte";
   import SessionList from "./components/SessionList.svelte";
   import SessionView from "./components/SessionView.svelte";
   import Inspector from "./components/Inspector.svelte";
   import Search from "./components/Search.svelte";
+  import CapPrompt from "./components/CapPrompt.svelte";
+  import { capPrompt } from "./lib/live.svelte";
 
   let status = $state<Status | null>(null);
   let projects = $state<Project[]>([]);
@@ -42,7 +44,7 @@
   onMount(() => {
     api.status().then((s) => (status = s));
     loadProjects();
-    connect((m) => {
+    socket.on((m) => {
       if (m.type === "status") status = status ? { ...status, ...(m as object) } : status;
       if (m.type === "sessions-changed") {
         changed = (m.ids as string[]) ?? [];
@@ -97,6 +99,10 @@
     <Inspector session={current} {files} />
   {/if}
 </div>
+
+{#if capPrompt.current}
+  <CapPrompt />
+{/if}
 
 {#if searchOpen}
   <Search {projects} onclose={() => (searchOpen = false)} />
