@@ -8,6 +8,8 @@
   import Composer from "./Composer.svelte";
   import Terminal from "./Terminal.svelte";
   import Confirm from "./Confirm.svelte";
+  import PermissionCard from "./PermissionCard.svelte";
+  import { askForNotifications } from "../lib/notify";
 
   let { id, uuid, version, changed, onload }: { id: string; uuid?: string; version: number; changed: string[]; onload: (s: Session, files: string[]) => void } = $props();
 
@@ -40,7 +42,8 @@
   let lastState: string | undefined;
   $effect(() => {
     const st = live?.state;
-    if (st === "needs-you" && lastState !== "needs-you") terminal = true;
+    // A permission request gets its own card instead.
+    if (st === "needs-you" && lastState !== "needs-you" && !live?.permission) terminal = true;
     lastState = st;
   });
 
@@ -70,7 +73,10 @@
     }
   }
 
-  const sendText = (text: string) => act((force) => api.send(id, text, force));
+  const sendText = (text: string) => {
+    askForNotifications();
+    return act((force) => api.send(id, text, force));
+  };
   const resume = () => act((force) => api.resume(id, force));
 
   async function stop() {
@@ -216,7 +222,7 @@
     <span class="faint">·</span>
     <span class="title">{session.title}</span>
     <span class="state mono" data-state={live?.state ?? "off"}>
-      <span class="dot" aria-hidden="true"></span>{live ? STATE_LABEL[live.state] : "not live"}{live?.mode ? ` · ${live.mode} mode` : ""}
+      <span class="dot" aria-hidden="true"></span>{live ? (live.permission ? "waiting for your permission" : STATE_LABEL[live.state]) : "not live"}{live?.mode ? ` · ${live.mode} mode` : ""}
     </span>
     {#if live}
       <button class="action mono" onclick={() => (terminal = !terminal)} aria-pressed={terminal} title="Ctrl+`">Terminal</button>
@@ -227,7 +233,10 @@
   {/if}
 </div>
 
-{#if live?.state === "needs-you"}
+{#if live?.error}
+  <div class="banner error" role="alert">The last turn ended on an error: {live.error}</div>
+{/if}
+{#if live?.state === "needs-you" && !live.permission}
   <div class="banner">
     <span class="dot" aria-hidden="true"></span>
     Claude Code is asking something in the terminal{live.question ? `: ${live.question}` : "."}
@@ -266,6 +275,11 @@
   {/if}
 </div>
 
+{#if live?.permission}
+  {#key live.permission.reqId}
+    <PermissionCard {id} p={live.permission} onterminal={() => (terminal = true)} />
+  {/key}
+{/if}
 {#if terminal && live}
   <Terminal {id} onclose={() => (terminal = false)} />
 {/if}

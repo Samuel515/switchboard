@@ -16,6 +16,8 @@ import { LiveError, LiveManager, runningElsewhere, type LiveInfo } from "./live.
 import { loadConfig } from "./config.js";
 import { findClaude } from "./claude-bin.js";
 import { normalizePath, projectKey } from "./jsonl.js";
+import { Permissions, writeHookSettings, type Decision } from "./hooks.js";
+import crypto from "node:crypto";
 
 export type StartOptions = { port?: number; open?: boolean };
 
@@ -27,7 +29,9 @@ export async function start(opts: StartOptions = {}) {
   let port = opts.port ?? 4317;
 
   await app.register(cookie);
-  guard(app, token, () => port);
+  // Per run: lets our own claude processes call /hooks. Lives only in their environment.
+  const hookToken = crypto.randomBytes(24).toString("hex");
+  guard(app, token, () => port, hookToken);
   await app.register(websocket);
 
   const here = path.dirname(fileURLToPath(import.meta.url));
@@ -47,13 +51,21 @@ export async function start(opts: StartOptions = {}) {
 
   // ---------- live sessions ----------
   const config = loadConfig();
-  const live = new LiveManager(() => config);
+  let settingsFile: string | undefined;
+  const permissions = new Permissions((id) => live.touch(id));
+  const live = new LiveManager(() => config, {
+    settingsFile: () => settingsFile,
+    env: { SB_HOOK_TOKEN: hookToken },
+    permissionOf: (id) => permissions.pending(id),
+  });
+  live.on("turn-done", (l: LiveInfo) => broadcast({ type: "turn-done", id: l.id, error: l.error ?? null }));
   live.on("change", () => broadcast({ type: "live", list: live.list() }));
   live.on("data", (id: string, data: string) => {
     const s = JSON.stringify({ type: "term", id, data });
     for (const ws of sockets) if (ws.attached === id) ws.send(s);
   });
   live.on("exit", (id: string) => {
+    permissions.drop(id);
     // The transcript's last lines may land just before exit.
     const row = index.get(id);
     if (row) queue(row.file);
@@ -199,6 +211,28 @@ export async function start(opts: StartOptions = {}) {
     return { stopping: true };
   });
 
+  // Claude Code hooks (see hooks.ts). Answers fast, except permission requests, which wait for the user.
+  app.post("/hooks", { bodyLimit: 32 * 1024 * 1024 }, async (req, reply) => {
+    const p = (req.body ?? {}) as Record<string, unknown>;
+    const id = String(p.session_id ?? "");
+    const event = String(p.hook_event_name ?? "");
+    if (!live.isLive(id)) return {};
+    if (event === "PermissionRequest") {
+      // Claude Code drops the request when the user answers in the terminal first.
+      const closed = new Promise<void>((r) => reply.raw.on("close", () => !reply.raw.writableEnded && r()));
+      return permissions.hold(p, closed);
+    }
+    live.hook(id, event, p);
+    return {};
+  });
+
+  app.post<{ Params: { id: string }; Body: { reqId?: string; decision?: Decision } }>("/api/sessions/:id/permission", async (req, reply) => {
+    const d = req.body?.decision;
+    if (!req.body?.reqId || (d !== "allow" && d !== "always" && d !== "deny")) return reply.code(400).send({ error: "Bad decision." });
+    if (!permissions.decide(req.params.id, req.body.reqId, d)) return reply.code(410).send({ error: "That request was already answered, probably in the terminal." });
+    return { ok: true };
+  });
+
   app.get("/ws", { websocket: true }, (socket) => {
     const ws: Client = { send: (s: string) => socket.send(s), close: () => socket.terminate() };
     sockets.add(ws);
@@ -225,6 +259,7 @@ export async function start(opts: StartOptions = {}) {
   // ---------- listen ----------
   await app.listen({ host: "127.0.0.1", port });
   port = (app.server.address() as { port: number }).port;
+  settingsFile = writeHookSettings(dir, port);
   const url = `http://127.0.0.1:${port}/?t=${token}`;
 
   // Index after listening, so the UI is usable while the first scan runs.

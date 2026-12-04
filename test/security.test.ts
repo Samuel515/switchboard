@@ -82,6 +82,27 @@ describe("security", () => {
     expect((await req("/api/projects", { ...auth(), host: "evil.test:" + new URL(base).port })).status).toBe(403);
   });
 
+  it("accepts /hooks only with the hook token, never the browser cookie", async () => {
+    const post = (headers: Record<string, string>) =>
+      new Promise<number>((resolve, reject) => {
+        const u = new URL(base);
+        const r = http.request({ host: u.hostname, port: u.port, path: "/hooks", method: "POST", headers: { host: u.host, "content-type": "application/json", ...headers } }, (res) => {
+          res.resume();
+          resolve(res.statusCode!);
+        });
+        r.on("error", reject);
+        r.end(JSON.stringify({ hook_event_name: "Stop", session_id: "x" }));
+      });
+    expect(await post({})).toBe(401);
+    expect(await post(auth())).toBe(401);
+    expect(await post({ authorization: `Bearer ${token}` })).toBe(401);
+    const settings = JSON.parse(fs.readFileSync(path.join(process.env.SWITCHBOARD_HOME!, "hooks-settings.json"), "utf8"));
+    const hook = settings.hooks.Stop[0].hooks[0];
+    expect(hook.type).toBe("http");
+    expect(hook.headers.Authorization).toBe("Bearer $SB_HOOK_TOKEN"); // the token itself is never written to disk
+    expect(hook.url).toBe(`${base}/hooks`);
+  });
+
   it("rejects a foreign Origin (CSRF), including WebSocket upgrades", async () => {
     expect((await req("/api/projects", { ...auth(), origin: "http://evil.test" })).status).toBe(403);
     expect(await wsStatus({ ...auth(), Origin: "http://evil.test" })).toBe(403);

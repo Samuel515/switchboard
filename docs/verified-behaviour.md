@@ -88,3 +88,16 @@ Measured on this machine with `Get-CimInstance Win32_Process`:
 - The Claude desktop app's own processes (excluding sessions): about 2 GB in total.
 
 Idle shutdown and the live-session cap are the main levers, as planned.
+
+## M3: hooks in use (2026-12-04, Claude Code 2.1.336)
+
+- Switchboard writes `~/.switchboard/hooks-settings.json` at startup and passes it with `--settings`. The user's own settings files are never touched.
+- Every hook is `type: "http"`, posting to `http://127.0.0.1:<port>/hooks`. The token is `Authorization: Bearer $SB_HOOK_TOKEN` with `allowedEnvVars`; the value is only in the child's environment, never on disk.
+- `/hooks` accepts only that token. The browser cookie and the UI token are refused there, and the hook token is refused everywhere else.
+- Turn state comes from hooks: `UserPromptSubmit`/`PreToolUse`/`PostToolUse` mean running; `Stop`/`StopFailure` mean waiting. The screen still decides terminal questions, and wins if hooks go quiet for 8 s (Esc interrupt).
+- `PermissionRequest` is held for up to 290 s (hook timeout 300 s).
+  - Tested live: Allow from the card ran the command; Deny didn't; Esc in the terminal first closed the hook connection, removed the card, and a late click got 410.
+- `permission_suggestions` for `mkdir` in a project folder was `addDirectories` (that folder) plus `setMode: acceptEdits`, not an `addRules`.
+  - "Always allow" sends only `addRules` (allow) and `addDirectories`, each with `destination: "session"`, so nothing is saved to settings files.
+  - Mode switches are left out. With no usable suggestion, the button is hidden.
+- The question text for notifications prefers the line ending in "?" ("Is this a project you created or one you trust?").

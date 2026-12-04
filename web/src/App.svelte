@@ -9,6 +9,7 @@
   import Search from "./components/Search.svelte";
   import CapPrompt from "./components/CapPrompt.svelte";
   import { capPrompt } from "./lib/live.svelte";
+  import "./lib/notify";
 
   let status = $state<Status | null>(null);
   let projects = $state<Project[]>([]);

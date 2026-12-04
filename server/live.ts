@@ -9,6 +9,7 @@ import { findClaude } from "./claude-bin.js";
 import { inputBox, Screen, type ScreenInfo, type ScreenState } from "./screen.js";
 import type { Config } from "./config.js";
 import { projectKey } from "./jsonl.js";
+import type { PendingPermission } from "./hooks.js";
 
 const RING = 2 * 1024 * 1024;
 const COLS = 120;
@@ -29,6 +30,12 @@ export type LiveInfo = {
   lastActivity: number;
   /** Prompts waiting for the input box. */
   queued: number;
+  /** A permission request held for the user to answer in the browser. */
+  permission?: PendingPermission;
+  /** Claude Code's latest notification text, e.g. "Claude needs your permission to use Bash". */
+  notice?: string;
+  /** Set by StopFailure: the turn ended on an API error. */
+  error?: string;
 };
 
 type Live = LiveInfo & {
@@ -43,6 +50,9 @@ type Live = LiveInfo & {
   exiting?: NodeJS.Timeout;
   cols: number;
   rows: number;
+  /** Turn state reported by hooks; more reliable than the screen once known. */
+  turn?: "running" | "done";
+  lastHook: number;
 };
 
 export class LiveError extends Error {
@@ -55,24 +65,35 @@ export class LiveError extends Error {
   }
 }
 
-/** Events: "change" (LiveInfo), "data" (id, chunk), "exit" (id). */
+export type LiveOptions = {
+  /** Settings file with Switchboard's hooks, passed as --settings. */
+  settingsFile?: () => string | undefined;
+  /** Extra environment for every claude, e.g. the hook token. */
+  env?: Record<string, string>;
+  permissionOf?: (id: string) => PendingPermission | undefined;
+};
+
+/** Events: "change" (LiveInfo), "data" (id, chunk), "exit" (id), "turn-done" (LiveInfo). */
 export class LiveManager extends EventEmitter {
   private live = new Map<string, Live>();
   private idleTimer: NodeJS.Timeout;
 
-  constructor(private config: () => Config) {
+  constructor(
+    private config: () => Config,
+    private opts: LiveOptions = {},
+  ) {
     super();
     this.idleTimer = setInterval(() => this.reapIdle(), 30_000);
     this.idleTimer.unref();
   }
 
   list(): LiveInfo[] {
-    return [...this.live.values()].map(info);
+    return [...this.live.values()].map((l) => this.info(l));
   }
 
   get(id: string): LiveInfo | undefined {
     const l = this.live.get(id);
-    return l && info(l);
+    return l && this.info(l);
   }
 
   isLive(id: string) {
@@ -84,7 +105,7 @@ export class LiveManager extends EventEmitter {
     const bin = findClaude();
     if (!bin) throw new LiveError("no-claude", "Claude Code wasn't found. Install it, then restart Switchboard.");
     if (!fs.existsSync(o.cwd) || !fs.statSync(o.cwd).isDirectory()) throw new LiveError("bad-cwd", `This folder no longer exists: ${o.cwd}`);
-    if (o.resume && this.live.has(o.resume)) return info(this.live.get(o.resume)!);
+    if (o.resume && this.live.has(o.resume)) return this.info(this.live.get(o.resume)!);
     const cap = this.config().maxLive;
     if (this.live.size >= cap) {
       const idle = this.list().filter((l) => l.state === "idle");
@@ -93,9 +114,11 @@ export class LiveManager extends EventEmitter {
 
     const id = o.resume ?? crypto.randomUUID();
     const args = o.resume ? ["--resume", id] : ["--session-id", id];
+    const settings = this.opts.settingsFile?.();
+    if (settings) args.push("--settings", settings);
     // Test-only extra flags, e.g. a cheaper model for the live integration test.
     if (process.env.SB_CLAUDE_ARGS) args.push(...process.env.SB_CLAUDE_ARGS.split(" ").filter(Boolean));
-    const proc = pty.spawn(bin.path, args, { name: "xterm-256color", cols: COLS, rows: ROWS, cwd: o.cwd, env: childEnv(), useConpty: true });
+    const proc = pty.spawn(bin.path, args, { name: "xterm-256color", cols: COLS, rows: ROWS, cwd: o.cwd, env: { ...childEnv(), ...this.opts.env }, useConpty: true });
     const now = Date.now();
     const l: Live = {
       id,
@@ -112,6 +135,7 @@ export class LiveManager extends EventEmitter {
       ringSize: 0,
       queue: [],
       typedAt: 0,
+      lastHook: 0,
       cols: COLS,
       rows: ROWS,
     };
@@ -133,21 +157,27 @@ export class LiveManager extends EventEmitter {
       l.state = "exited";
       this.live.delete(id);
       l.screen.dispose();
-      this.emit("change", info(l));
+      this.emit("change", this.info(l));
       this.emit("exit", id);
     });
-    this.emit("change", info(l));
-    return info(l);
+    this.emit("change", this.info(l));
+    return this.info(l);
   }
 
   private evaluate(l: Live) {
     if (!this.live.has(l.id)) return;
     const s: ScreenInfo = l.screen.read();
     const sinceTyped = Date.now() - l.typedAt;
-    if (s.state === "idle" && sinceTyped < 2500) {
+    if (s.state === "idle" && sinceTyped < 2500 && l.turn !== "done") {
       clearTimeout(l.evalTimer);
       l.evalTimer = setTimeout(() => this.evaluate(l), 2600 - sinceTyped);
       return;
+    }
+    // Hooks say whether a turn is running. The screen still decides "needs you" (questions in
+    // the terminal), and wins if hooks have gone quiet, e.g. after Esc interrupts a turn.
+    if (s.state !== "needs-you") {
+      if (l.turn === "running" && (s.state !== "idle" || Date.now() - l.lastHook < 8000)) s.state = "running";
+      else if (l.turn === "done" && s.state !== "starting") s.state = "idle";
     }
     const changed = s.state !== l.state || s.mode !== l.mode || s.question !== l.question;
     if (s.state === "running" && l.state !== "running") l.lastActivity = Date.now();
@@ -158,7 +188,52 @@ export class LiveManager extends EventEmitter {
       this.type(l, l.queue.shift()!);
       l.queued = l.queue.length;
     }
-    if (changed) this.emit("change", info(l));
+    if (changed) this.emit("change", this.info(l));
+  }
+
+  private info(l: Live): LiveInfo {
+    return {
+      id: l.id,
+      cwd: l.cwd,
+      key: l.key,
+      pid: l.pid,
+      state: l.state,
+      mode: l.mode,
+      question: l.question,
+      startedAt: l.startedAt,
+      lastActivity: l.lastActivity,
+      queued: l.queued,
+      permission: this.opts.permissionOf?.(l.id),
+      notice: l.notice,
+      error: l.error,
+    };
+  }
+
+  /** A hook event from one of our sessions. */
+  hook(id: string, event: string, payload: Record<string, unknown>) {
+    const l = this.live.get(id);
+    if (!l) return;
+    l.lastHook = Date.now();
+    if (event === "UserPromptSubmit") {
+      l.turn = "running";
+      l.notice = undefined;
+      l.error = undefined;
+      l.lastActivity = Date.now();
+    } else if (event === "PreToolUse" || event === "PostToolUse" || event === "PostToolUseFailure") l.turn = "running";
+    else if (event === "Stop" || event === "StopFailure") {
+      l.turn = "done";
+      l.lastActivity = Date.now();
+      if (event === "StopFailure") l.error = String(payload.error ?? payload.message ?? "The turn ended on an API error.");
+    } else if (event === "Notification") l.notice = typeof payload.message === "string" ? payload.message : undefined;
+    this.evaluate(l);
+    if (event === "Stop" || event === "StopFailure") this.emit("turn-done", this.info(l));
+    else this.emit("change", this.info(l));
+  }
+
+  /** Something outside the screen changed, e.g. a permission card appeared or went. */
+  touch(id: string) {
+    const l = this.live.get(id);
+    if (l) this.emit("change", this.info(l));
   }
 
   /** Send a prompt. Queued until the input box shows, so it never lands in a dialog. */
@@ -170,9 +245,9 @@ export class LiveManager extends EventEmitter {
     else {
       l.queue.push(text);
       l.queued = l.queue.length;
-      this.emit("change", info(l));
+      this.emit("change", this.info(l));
     }
-    return info(l);
+    return this.info(l);
   }
 
   private type(l: Live, text: string) {
@@ -198,7 +273,7 @@ export class LiveManager extends EventEmitter {
     l.state = "running";
     l.typedAt = Date.now();
     l.lastActivity = Date.now();
-    this.emit("change", info(l));
+    this.emit("change", this.info(l));
   }
 
   /** Raw keystrokes from the terminal view. */
@@ -278,19 +353,6 @@ function kill(l: Live) {
     // node-pty on Windows can throw "AttachConsole failed" from its helper; the process still ends.
   }
 }
-
-const info = (l: Live): LiveInfo => ({
-  id: l.id,
-  cwd: l.cwd,
-  key: l.key,
-  pid: l.pid,
-  state: l.state,
-  mode: l.mode,
-  question: l.question,
-  startedAt: l.startedAt,
-  lastActivity: l.lastActivity,
-  queued: l.queued,
-});
 
 /**
  * The user's environment, minus a parent Claude Code session's variables. Without this, a

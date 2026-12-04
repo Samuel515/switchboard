@@ -35,7 +35,23 @@ export type Turn =
 
 export type LiveState = "starting" | "running" | "idle" | "needs-you" | "exited";
 
-export type LiveInfo = { id: string; cwd: string; key: string; pid: number; state: LiveState; mode?: string; question?: string; startedAt: number; lastActivity: number; queued: number };
+export type PendingPermission = { reqId: string; sessionId: string; tool: string; summary: string; input: Record<string, unknown>; always?: string; at: number };
+
+export type LiveInfo = {
+  id: string;
+  cwd: string;
+  key: string;
+  pid: number;
+  state: LiveState;
+  mode?: string;
+  question?: string;
+  startedAt: number;
+  lastActivity: number;
+  queued: number;
+  permission?: PendingPermission;
+  notice?: string;
+  error?: string;
+};
 
 export type Page = { session: Session; files: string[]; total: number; start: number; focus?: string; turns: Turn[]; live: LiveInfo | null };
 
@@ -92,6 +108,7 @@ export const api = {
   newSession: (cwd: string) => post<LiveInfo>("/api/sessions/new", { cwd }),
   resume: (id: string, force = false) => post<LiveInfo>(`/api/sessions/${id}/resume`, { force }),
   send: (id: string, text: string, force = false) => post<LiveInfo>(`/api/sessions/${id}/send`, { text, force }),
+  permission: (id: string, reqId: string, decision: "allow" | "always" | "deny") => post<{ ok: true }>(`/api/sessions/${id}/permission`, { reqId, decision }),
   stop: (id: string, force = false) => post<{ stopped?: boolean; stopping?: boolean }>(`/api/sessions/${id}/stop`, { force }),
 };
 

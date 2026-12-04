@@ -28,7 +28,7 @@ const same = (a: string, b: string) => {
 // Also stops Markdown images in transcripts from loading remote URLs.
 const CSP = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 
-export function guard(app: FastifyInstance, token: string, port: () => number) {
+export function guard(app: FastifyInstance, token: string, port: () => number, hookToken?: string) {
   app.addHook("onSend", async (_req, reply) => {
     reply.header("Content-Security-Policy", CSP);
     reply.header("X-Content-Type-Options", "nosniff");
@@ -40,6 +40,13 @@ export function guard(app: FastifyInstance, token: string, port: () => number) {
     if (!hosts.includes(String(req.headers.host ?? ""))) return reply.code(403).send("Bad host");
     const origin = req.headers.origin;
     if (origin && !hosts.some((h) => origin === `http://${h}`)) return reply.code(403).send("Bad origin");
+
+    // Hooks from our own claude processes carry a separate token, and nothing else is accepted on /hooks.
+    if (req.url === "/hooks" || req.url.startsWith("/hooks?")) {
+      const bearer = String(req.headers.authorization ?? "").replace(/^Bearer\s+/i, "");
+      if (hookToken && bearer && same(bearer, hookToken)) return;
+      return reply.code(401).send({});
+    }
 
     // First visit: the CLI opens /?t=<token>. Swap it for a cookie and drop it from the URL.
     const q = (req.query as Record<string, unknown> | undefined)?.t;

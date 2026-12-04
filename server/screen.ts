@@ -93,6 +93,10 @@ export function inputBox(all: string[]): string | null {
 /** First meaningful line above the options, for "Claude is asking: …". */
 function question(lines: string[]): string | undefined {
   const i = lines.findIndex((l) => /^\s*❯\s/.test(l) && !/^\s*❯\s*$/.test(l));
+  const above = lines.slice(0, i < 0 ? lines.length : i);
+  // The question itself when there is one ("Is this a project you created or one you trust?").
+  const q = [...above].reverse().find((l) => /\?\s*(\(|$)/.test(l.trim()));
+  if (q) return q.trim().replace(/^Quick safety check:\s*/, "").replace(/\?.*$/, "?").slice(0, 200);
   for (let j = (i < 0 ? lines.length : i) - 1; j >= 0; j--) {
     const l = lines[j]!.trim();
     if (l && !RULE.test(l) && !/^╌+$/.test(l)) return l.slice(0, 200);

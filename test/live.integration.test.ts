@@ -57,7 +57,7 @@ describe.skipIf(!LIVE)("live session (real claude)", () => {
   beforeAll(async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sb-live-"));
     process.env.SWITCHBOARD_HOME = path.join(dir, "home");
-    process.env.SB_CLAUDE_ARGS = "--model haiku --effort low";
+    process.env.SB_CLAUDE_ARGS = "--model haiku --effort low --permission-mode default";
     // Idle shutdown after ~3 s, so the test can see it happen.
     fs.mkdirSync(process.env.SWITCHBOARD_HOME, { recursive: true });
     fs.writeFileSync(path.join(process.env.SWITCHBOARD_HOME, "config.json"), JSON.stringify({ idleMinutes: 0.05 }));
@@ -152,4 +152,53 @@ describe.skipIf(!LIVE)("live session (real claude)", () => {
     // Idle shutdown ends it on its own (checked every 30 s).
     await until(id, (s) => s === undefined, 45_000);
   }, 300_000);
+
+  it("holds permission requests for the browser: allow, deny, and terminal first", async () => {
+    const r = await api("POST", "/api/sessions/new", { cwd: proj });
+    const id = r.body.id as string;
+    ws.send(JSON.stringify({ type: "attach", id }));
+    await until(id, (s) => s === "idle" || s === "needs-you", 60_000);
+    const liveOf = () => ([...events].reverse().find((e) => e.type === "live")?.list as { id: string; permission?: { reqId: string; tool: string; summary: string } }[]).find((l) => l.id === id);
+    const card = async () => {
+      for (let i = 0; i < 120; i++) {
+        const p = liveOf()?.permission;
+        if (p) return p;
+        await new Promise((r) => setTimeout(r, 250));
+      }
+      throw new Error("no permission card\n" + (await screenOf(id)));
+    };
+    const turnsDone = () => events.filter((e) => e.type === "turn-done" && e.id === id).length;
+
+    // Allow from the card.
+    await api("POST", `/api/sessions/${id}/send`, { text: "Use the Bash tool to run exactly: mkdir allowed-dir" });
+    const p1 = await card();
+    expect(p1.tool).toBe("Bash");
+    expect(p1.summary).toBe("mkdir allowed-dir");
+    expect((await api("POST", `/api/sessions/${id}/permission`, { reqId: p1.reqId, decision: "allow" })).status).toBe(200);
+    const done1 = turnsDone();
+    await until(id, (s) => s === "idle", 120_000);
+    for (let i = 0; i < 40 && turnsDone() === done1; i++) await new Promise((r) => setTimeout(r, 250));
+    expect(turnsDone()).toBeGreaterThan(done1 - 1);
+    expect(fs.existsSync(path.join(proj, "allowed-dir"))).toBe(true);
+    expect(liveOf()?.permission).toBeUndefined();
+
+    // Deny from the card.
+    await api("POST", `/api/sessions/${id}/send`, { text: "Use the Bash tool to run exactly: mkdir denied-dir. If it is denied, reply DENIED and stop." });
+    const p2 = await card();
+    expect((await api("POST", `/api/sessions/${id}/permission`, { reqId: p2.reqId, decision: "deny" })).status).toBe(200);
+    await until(id, (s) => s === "idle", 120_000);
+    expect(fs.existsSync(path.join(proj, "denied-dir"))).toBe(false);
+
+    // The user answers in the terminal first: the card goes, and a late click is refused.
+    await api("POST", `/api/sessions/${id}/send`, { text: "Use the Bash tool to run exactly: mkdir terminal-dir. If it is denied, reply DENIED and stop." });
+    const p3 = await card();
+    ws.send(JSON.stringify({ type: "input", id, data: "\x1b" }));
+    for (let i = 0; i < 40 && liveOf()?.permission; i++) await new Promise((r) => setTimeout(r, 250));
+    expect(liveOf()?.permission).toBeUndefined();
+    expect((await api("POST", `/api/sessions/${id}/permission`, { reqId: p3.reqId, decision: "allow" })).status).toBe(410);
+    expect(fs.existsSync(path.join(proj, "terminal-dir"))).toBe(false);
+
+    await api("POST", `/api/sessions/${id}/stop`, { force: true });
+    await until(id, (s) => s === undefined, 20_000);
+  }, 400_000);
 });

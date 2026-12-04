@@ -31,8 +31,10 @@
       ? "Sending resumes this session"
       : live.state === "running"
         ? "Claude is working. Your message is sent when it's ready."
-        : live.state === "needs-you"
-          ? "Answer Claude in the terminal first. Your message waits until then."
+        : live.permission
+          ? "Answer the permission request first. Your message waits until then."
+          : live.state === "needs-you"
+            ? "Answer Claude in the terminal first. Your message waits until then."
           : live.state === "starting"
             ? "Starting. Your message is sent when Claude is ready."
             : "",

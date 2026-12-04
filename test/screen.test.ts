@@ -28,10 +28,10 @@ describe("screen classifier", () => {
 
   it("sees the folder trust prompt as needing the user", () => {
     const s = classify(
-      screen(` Quick safety check: Is this a project you created or one you trust?\n Security guide\n ❯ No, exit\n   Yes, I trust this folder\n Enter to confirm · Esc to cancel`),
+      screen(` Quick safety check: Is this a project you created or one you trust? (Like your own code, a well-known open source\n project, or work from your team).\n Security guide\n ❯ No, exit\n   Yes, I trust this folder\n Enter to confirm · Esc to cancel`),
     );
     expect(s.state).toBe("needs-you");
-    expect(s.question).toBe("Security guide");
+    expect(s.question).toBe("Is this a project you created or one you trust?");
   });
 
   it("finds a dialog drawn above empty rows", () => {

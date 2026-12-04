@@ -3,6 +3,7 @@
   import { ago, base, model, tokens } from "../lib/format";
   import { go } from "../lib/route.svelte";
   import { capPrompt, live, STATE_LABEL } from "../lib/live.svelte";
+  import { askForNotifications } from "../lib/notify";
 
   let { project, sessions }: { project: Project; sessions: Session[] } = $props();
   let filter = $state("");
@@ -14,6 +15,7 @@
   const shown = $derived(filter.trim() ? sessions.filter((s) => s.title.toLowerCase().includes(filter.trim().toLowerCase())) : sessions);
 
   async function newSession() {
+    askForNotifications();
     starting = true;
     error = null;
     try {
