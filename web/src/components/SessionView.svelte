@@ -11,7 +11,7 @@
   import PermissionCard from "./PermissionCard.svelte";
   import { askForNotifications } from "../lib/notify";
 
-  let { id, uuid, version, changed, onload }: { id: string; uuid?: string; version: number; changed: string[]; onload: (s: Session, files: string[]) => void } = $props();
+  let { id, uuid, version, changed, onload }: { id: string; uuid?: string; version: number; changed: string[]; onload: (s: Session, files: string[], group: string | null) => void } = $props();
 
   let session = $state<Session | null>(null);
   let turns = $state<Turn[]>([]);
@@ -104,7 +104,7 @@
       start = p.start;
       total = p.total;
       error = null;
-      onload(p.session, p.files);
+      onload(p.session, p.files, p.group);
       return p;
     } catch (e) {
       error = (e as Error).message;
@@ -170,7 +170,7 @@
       turns = [...turns.map((t) => fresh.get(t.uuid) ?? t), ...p.turns.filter((t) => !known.has(t.uuid))];
       total = p.total;
       session = p.session;
-      onload(p.session, p.files);
+      onload(p.session, p.files, p.group);
       await tick();
       if (keep) scroller.scrollTop = scroller.scrollHeight;
     });
@@ -193,6 +193,13 @@
     hitIndex = (hitIndex + d + hits.length) % hits.length;
     reveal(hits[hitIndex]!.uuid);
   }
+
+  // The palette's "Toggle terminal".
+  $effect(() => {
+    const t = () => live && (terminal = !terminal);
+    addEventListener("sb-terminal", t);
+    return () => removeEventListener("sb-terminal", t);
+  });
 
   function onKey(e: KeyboardEvent) {
     if (e.ctrlKey && e.key === "`") {

@@ -17,6 +17,7 @@ import { loadConfig } from "./config.js";
 import { findClaude } from "./claude-bin.js";
 import { normalizePath, projectKey } from "./jsonl.js";
 import { Permissions, writeHookSettings, type Decision } from "./hooks.js";
+import { Workspace, WorkspaceError, type Target } from "./workspace.js";
 import crypto from "node:crypto";
 
 export type StartOptions = { port?: number; open?: boolean };
@@ -57,7 +58,9 @@ export async function start(opts: StartOptions = {}) {
     settingsFile: () => settingsFile,
     env: { SB_HOOK_TOKEN: hookToken },
     permissionOf: (id) => permissions.pending(id),
+    groupOf: (id) => config.sessionGroups[id],
   });
+  const workspace = new Workspace(config, index, live);
   live.on("turn-done", (l: LiveInfo) => broadcast({ type: "turn-done", id: l.id, error: l.error ?? null }));
   live.on("change", () => broadcast({ type: "live", list: live.list() }));
   live.on("data", (id: string, data: string) => {
@@ -88,19 +91,19 @@ export async function start(opts: StartOptions = {}) {
   // ---------- API ----------
   app.get("/api/status", async () => ({ ...status, retention: retention(), projectsDir: projectsDir(), dataDir: dataDir() }));
 
-  app.get("/api/projects", async () =>
-    index.db
-      .prepare(
-        `SELECT project_key AS key, project AS path, COUNT(*) AS sessions, MAX(last_at) AS last_at, SUM(output_tokens) AS output_tokens
-         FROM sessions GROUP BY project_key ORDER BY last_at DESC`,
-      )
-      .all(),
-  );
+  app.get("/api/projects", async () => workspace.projects());
+  app.get("/api/groups", async () => workspace.groups());
 
-  app.get<{ Querystring: { project?: string } }>("/api/sessions", async (req) => {
+  app.get<{ Querystring: { project?: string; group?: string } }>("/api/sessions", async (req) => {
     const cols = "id, project, project_key, title, started_at, last_at, prompts, replies, model, git_branch, entrypoint, output_tokens, context_tokens, has_edits";
+    // Group sessions are listed under their group, not their primary folder.
+    const grouped = JSON.stringify(Object.keys(config.sessionGroups));
+    if (req.query.group) {
+      const ids = JSON.stringify(workspace.groupSessionIds(req.query.group));
+      return index.db.prepare(`SELECT ${cols} FROM sessions WHERE id IN (SELECT value FROM json_each(?)) ORDER BY last_at DESC`).all(ids);
+    }
     return req.query.project
-      ? index.db.prepare(`SELECT ${cols} FROM sessions WHERE project_key = ? ORDER BY last_at DESC`).all(req.query.project)
+      ? index.db.prepare(`SELECT ${cols} FROM sessions WHERE project_key = ? AND id NOT IN (SELECT value FROM json_each(?)) ORDER BY last_at DESC`).all(req.query.project, grouped)
       : index.db.prepare(`SELECT ${cols} FROM sessions ORDER BY last_at DESC LIMIT 200`).all();
   });
 
@@ -108,7 +111,8 @@ export async function start(opts: StartOptions = {}) {
   app.get<{ Params: { id: string }; Querystring: { limit?: string; before?: string; around?: string } }>("/api/sessions/:id", async (req, reply) => {
     const s = index.get(req.params.id);
     const l = live.get(req.params.id);
-    if (!s && l) return { session: liveRow(l), files: [], total: 0, start: 0, turns: [], live: l };
+    const group = config.sessionGroups[req.params.id] ?? null;
+    if (!s && l) return { session: liveRow(l), files: [], total: 0, start: 0, turns: [], live: l, group };
     if (!s) return reply.code(404).send({ error: "No such session. Claude Code's cleanup may have deleted it." });
     let t;
     try {
@@ -128,7 +132,7 @@ export async function start(opts: StartOptions = {}) {
       }
     }
     const start = Math.max(0, end - limit);
-    return { session: s, files: t.files, total, start, focus, turns: t.turns.slice(start, end), live: l ?? null };
+    return { session: s, files: t.files, total, start, focus, turns: t.turns.slice(start, end), live: l ?? null, group };
   });
 
   app.get<{ Params: { id: string; tool: string } }>("/api/sessions/:id/tools/:tool", async (req, reply) => {
@@ -154,13 +158,105 @@ export async function start(opts: StartOptions = {}) {
     return { list: live.list(), claude: bin ? { path: bin.path, source: bin.source, version: bin.version } : null, config };
   });
 
-  app.post<{ Body: { cwd?: string } }>("/api/sessions/new", async (req, reply) => {
-    const cwd = typeof req.body?.cwd === "string" ? normalizePath(req.body.cwd) : "";
-    if (!cwd) return reply.code(400).send({ error: "No folder given." });
+  app.post<{ Body: { cwd?: string; group?: string } }>("/api/sessions/new", async (req, reply) => {
     try {
+      if (req.body?.group) {
+        const g = workspace.group(req.body.group);
+        if (!g) return reply.code(404).send({ error: "That group no longer exists." });
+        const l = live.start({ cwd: g.primary, addDirs: g.dirs });
+        workspace.markGroupSession(l.id, g.id);
+        live.touch(l.id);
+        return l;
+      }
+      const cwd = typeof req.body?.cwd === "string" ? normalizePath(req.body.cwd) : "";
+      if (!cwd) return reply.code(400).send({ error: "No folder given." });
       return live.start({ cwd });
     } catch (e) {
       return fail(reply, e);
+    }
+  });
+
+  // ---------- workspace ----------
+  const wsFail = (reply: { code: (n: number) => { send: (b: unknown) => unknown } }, e: unknown) => {
+    if (e instanceof WorkspaceError) return reply.code(400).send({ error: e.message });
+    return fail(reply, e);
+  };
+
+  app.post<{ Body: { path?: string } }>("/api/projects/add", async (req, reply) => {
+    try {
+      return workspace.addFolder(String(req.body?.path ?? ""));
+    } catch (e) {
+      return wsFail(reply, e);
+    }
+  });
+
+  app.post<{ Body: { key?: string; alias?: string; section?: string; hidden?: boolean } }>("/api/projects/meta", async (req, reply) => {
+    const b = req.body ?? {};
+    if (!b.key) return reply.code(400).send({ error: "No project." });
+    try {
+      workspace.setMeta(b.key, { alias: b.alias, section: b.section, hidden: b.hidden });
+      return { ok: true };
+    } catch (e) {
+      return wsFail(reply, e);
+    }
+  });
+
+  app.post<{ Body: { id?: string; name?: string; alias?: string; primary?: string; dirs?: string[]; section?: string } }>("/api/groups", async (req, reply) => {
+    const b = req.body ?? {};
+    try {
+      return workspace.saveGroup({ id: b.id, name: String(b.name ?? ""), alias: b.alias, primary: String(b.primary ?? ""), dirs: Array.isArray(b.dirs) ? b.dirs.map(String) : [], section: b.section });
+    } catch (e) {
+      return wsFail(reply, e);
+    }
+  });
+
+  app.delete<{ Params: { id: string } }>("/api/groups/:id", async (req) => {
+    workspace.deleteGroup(req.params.id);
+    return { ok: true };
+  });
+
+  app.get("/api/timeline", async () => workspace.timeline());
+
+  /** What a workspace message to this target would do, shown under the composer before sending. */
+  app.post<{ Body: { target?: Target } }>("/api/route/plan", async (req, reply) => {
+    if (!req.body?.target) return reply.code(400).send({ error: "No target." });
+    try {
+      const plan = workspace.plan(req.body.target);
+      return plan.kind === "new" ? { kind: "new" } : { kind: plan.kind, id: plan.id, title: index.get(plan.id)?.title ?? "New session" };
+    } catch (e) {
+      return wsFail(reply, e);
+    }
+  });
+
+  /** One message from the workspace composer: "@alias rest" or an explicit target. */
+  app.post<{ Body: { text?: string; target?: Target; force?: boolean } }>("/api/route", async (req, reply) => {
+    let text = typeof req.body?.text === "string" ? req.body.text.trim() : "";
+    let target = req.body?.target;
+    const parsed = workspace.parseAlias(text);
+    if (parsed) {
+      target = parsed.target;
+      text = parsed.rest.trim();
+    }
+    if (!text) return reply.code(400).send({ error: "Nothing to send." });
+    if (!target) return reply.code(400).send({ error: "Pick a project, or start the message with @alias." });
+    try {
+      const plan = workspace.plan(target);
+      let id: string;
+      if (plan.kind === "new") {
+        const l = live.start({ cwd: plan.cwd, addDirs: plan.addDirs });
+        if (plan.group) {
+          workspace.markGroupSession(l.id, plan.group);
+          live.touch(l.id);
+        }
+        id = l.id;
+      } else {
+        id = plan.id;
+        if (plan.kind === "resume") await resume(id, Boolean(req.body?.force));
+      }
+      live.send(id, text);
+      return { id, action: plan.kind, target };
+    } catch (e) {
+      return wsFail(reply, e);
     }
   });
 
@@ -182,7 +278,8 @@ export async function start(opts: StartOptions = {}) {
         );
       }
     }
-    return live.start({ cwd: row.project, resume: id });
+    const g = workspace.groupOf(id);
+    return live.start({ cwd: g?.primary ?? row.project, resume: id, addDirs: g?.dirs });
   }
 
   app.post<{ Params: { id: string }; Body: { force?: boolean } }>("/api/sessions/:id/resume", async (req, reply) => {

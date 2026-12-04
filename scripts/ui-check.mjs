@@ -109,6 +109,50 @@ try {
   await shot("5-stopped");
   log("stopped");
 
+  // ---------- M4: palette, alias, section, workspace, group ----------
+  await page.keyboard.press("Control+k");
+  await page.keyboard.type("ui proj");
+  await page.keyboard.press("Enter");
+  await page.waitForSelector("button:has-text('Edit')", { timeout: 10_000 });
+  log("palette opened the project");
+  await page.click("button:has-text('Edit')");
+  await page.fill("input[placeholder='shop']", "uitest");
+  await page.fill("input[placeholder='Client work']", "Lab");
+  await page.click("form.edit button[type=submit]");
+  await page.waitForSelector("h1 .alias:has-text('@uitest')", { timeout: 10_000 });
+  await page.waitForSelector("nav .label:has-text('Lab')", { timeout: 10_000 });
+  log("alias and section saved");
+
+  await page.click("nav button.workspace");
+  await page.waitForSelector("textarea[aria-label='Workspace message']");
+  await page.fill("textarea[aria-label='Workspace message']", "@uitest Reply with the word DONE only.");
+  await page.waitForTimeout(800);
+  log("route hint:", (await page.textContent(".composer .hint")).trim());
+  await page.keyboard.press("Control+Enter");
+  // Resuming a session used seconds ago asks first; the user continues.
+  const warned = await page.waitForSelector("text=This session may be open elsewhere", { timeout: 5_000 }).catch(() => null);
+  if (warned) {
+    log("open-elsewhere warning shown; continuing");
+    await page.click("button:has-text('Continue anyway')");
+  }
+  await page.waitForSelector("article:has(.tag:text-is('uitest')) :text('DONE')", { timeout: 120_000 });
+  await page.waitForTimeout(500);
+  await shot("6-workspace");
+  log("workspace reply shown; tags:", JSON.stringify(await page.$$eval("article .tag", (xs) => [...new Set(xs.map((x) => x.textContent))])));
+
+  const extra = path.join(dir, "extra");
+  fs.mkdirSync(extra);
+  await page.click("nav button.add");
+  await page.click("button[role=tab]:has-text('Group')");
+  await page.fill("input[placeholder='Shop (all)']", "UI group");
+  await page.fill("input[placeholder='vp-all']", "uig");
+  await page.selectOption(".dialog select", { label: `ui proj · ${proj}` });
+  await page.fill(".dialog textarea", extra);
+  await page.click("button:has-text('Create group')");
+  await page.waitForSelector("h1:has-text('UI group')", { timeout: 10_000 });
+  await shot("7-group");
+  log("group created:", (await page.textContent(".head .name")).replace(/\s+/g, " ").trim());
+
   const width = await page.evaluate(() => document.documentElement.scrollWidth);
   log("page width", width, "errors", errors);
 } catch (e) {

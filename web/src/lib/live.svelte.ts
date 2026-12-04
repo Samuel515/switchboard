@@ -12,9 +12,17 @@ socket.on((m) => {
 
 /** Project-level glyph: running beats waiting beats live-idle. */
 export function projectState(key: string): "running" | "waiting" | null {
+  return stateOf((l) => l.key === key && !l.group);
+}
+
+export function groupState(id: string): "running" | "waiting" | null {
+  return stateOf((l) => l.group === id);
+}
+
+function stateOf(match: (l: LiveInfo) => boolean): "running" | "waiting" | null {
   let waiting = false;
   for (const l of Object.values(live.byId)) {
-    if (l.key !== key) continue;
+    if (!match(l)) continue;
     if (l.state === "running" || l.state === "starting") return "running";
     waiting = true;
   }

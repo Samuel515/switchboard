@@ -34,6 +34,22 @@ describe("screen classifier", () => {
     expect(s.question).toBe("Is this a project you created or one you trust?");
   });
 
+  it("sees the --add-dir trust question as needing the user", () => {
+    const s = classify(
+      screen(
+        ` Adding a new directory:\n C:\\work\\extra\n This session hasn't worked here before. Is this a directory you created or one you trust?\n Security guide\n ❯ No, start without it\n   Yes, add it\n Esc to exit · To add it, press ↓ to Yes, then Enter · To start without it, press ↓ ↑, then Enter`,
+      ),
+    );
+    expect(s).toMatchObject({ state: "needs-you", question: "This session hasn't worked here before. Is this a directory you created or one you trust?" });
+  });
+
+  it("isn't fooled by 'Esc to cancel' under the input box", () => {
+    const s = classify(
+      screen(`● Usage limit reached · set to continue automatically at 12:20pm\n${rule}\n❯ \n${rule}\n ⚠ Usage limit reached · limit resets 12:20pm\n   Continuing automatically at 12:20pm · Esc to cancel\n ⏸ manual mode on · ? for shortcuts`),
+    );
+    expect(s.state).toBe("idle");
+  });
+
   it("finds a dialog drawn above empty rows", () => {
     const top = ` Quick safety check\n ❯ No, exit\n   Yes, I trust this folder\n Enter to confirm · Esc to cancel`;
     expect(classify(screen(top + "\n".repeat(30))).state).toBe("needs-you");

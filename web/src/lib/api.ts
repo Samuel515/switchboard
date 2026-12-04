@@ -1,4 +1,10 @@
-export type Project = { key: string; path: string; sessions: number; last_at: string | null; output_tokens: number };
+export type Project = { key: string; path: string; sessions: number; last_at: string | null; output_tokens: number; manual: boolean; alias?: string; section?: string; hidden?: boolean };
+
+export type Group = { id: string; name: string; alias?: string; primary: string; dirs: string[]; section?: string; sessions: number; last_at: string | null };
+
+export type Target = { kind: "project"; key: string } | { kind: "group"; id: string };
+
+export type TimelineItem = { sessionId: string; title: string; tag: string; target: Target; turn: Turn };
 
 export type Session = {
   id: string;
@@ -51,9 +57,10 @@ export type LiveInfo = {
   permission?: PendingPermission;
   notice?: string;
   error?: string;
+  group?: string;
 };
 
-export type Page = { session: Session; files: string[]; total: number; start: number; focus?: string; turns: Turn[]; live: LiveInfo | null };
+export type Page = { session: Session; files: string[]; total: number; start: number; focus?: string; turns: Turn[]; live: LiveInfo | null; group: string | null };
 
 /** A refused live action: "elsewhere" and "cap" can be retried after the user decides. */
 export class ApiError extends Error {
@@ -100,12 +107,20 @@ const qs = (o: Record<string, string | number | undefined | boolean>) =>
 export const api = {
   status: () => get<Status>("/api/status"),
   projects: () => get<Project[]>("/api/projects"),
-  sessions: (project?: string) => get<Session[]>(`/api/sessions?${qs({ project })}`),
+  sessions: (o: { project?: string; group?: string }) => get<Session[]>(`/api/sessions?${qs(o)}`),
+  groups: () => get<Group[]>("/api/groups"),
+  addFolder: (path: string) => post<Project>("/api/projects/add", { path }),
+  setMeta: (key: string, meta: { alias?: string; section?: string; hidden?: boolean }) => post<{ ok: true }>("/api/projects/meta", { key, ...meta }),
+  saveGroup: (g: { id?: string; name: string; alias?: string; primary: string; dirs: string[]; section?: string }) => post<Group>("/api/groups", g),
+  deleteGroup: (id: string) => request<{ ok: true }>("DELETE", `/api/groups/${id}`),
+  timeline: () => get<TimelineItem[]>("/api/timeline"),
+  plan: (target: Target) => post<{ kind: "live" | "resume" | "new"; id?: string; title?: string }>("/api/route/plan", { target }),
+  route: (text: string, target: Target | undefined, force = false) => post<{ id: string; action: "live" | "resume" | "new"; target: Target }>("/api/route", { text, target, force }),
   page: (id: string, o: { before?: number; around?: string } = {}) => get<Page>(`/api/sessions/${id}?${qs(o)}`),
   tool: (id: string, tool: string) => get<{ text: string }>(`/api/sessions/${id}/tools/${tool}`),
   search: (o: { q: string; project?: string; session?: string; edits?: boolean }) => get<Hit[]>(`/api/search?${qs(o)}`),
   live: () => get<{ list: LiveInfo[]; claude: { path: string; source: string; version?: string } | null; config: { idleMinutes: number; maxLive: number } }>("/api/live"),
-  newSession: (cwd: string) => post<LiveInfo>("/api/sessions/new", { cwd }),
+  newSession: (o: { cwd?: string; group?: string }) => post<LiveInfo>("/api/sessions/new", o),
   resume: (id: string, force = false) => post<LiveInfo>(`/api/sessions/${id}/resume`, { force }),
   send: (id: string, text: string, force = false) => post<LiveInfo>(`/api/sessions/${id}/send`, { text, force }),
   permission: (id: string, reqId: string, decision: "allow" | "always" | "deny") => post<{ ok: true }>(`/api/sessions/${id}/permission`, { reqId, decision }),

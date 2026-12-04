@@ -59,7 +59,11 @@ export function classify(all: string[]): ScreenInfo {
   const mode = text.match(/(manual|auto|plan|accept edits|bypass permissions) mode on/i)?.[1]?.toLowerCase();
 
   // A select prompt: options with a ❯ cursor and a confirm hint.
-  if (/Enter to confirm|Press Enter to continue|Do you want to proceed\?|Esc to cancel/.test(tail)) {
+  // "Esc to cancel" alone also appears under the input box (e.g. "Continuing automatically at 12:20pm · Esc to cancel"),
+  // so it only counts when there's no input box.
+  const strong = /Enter to confirm|Press Enter to continue|Do you want to proceed\?|press ↓ to Yes/.test(tail);
+  const weak = /Esc to cancel|Esc to exit/.test(tail);
+  if (strong || (weak && inputBox(lines) === null)) {
     return { state: "needs-you", mode, question: question(lines) };
   }
   if (/esc to interrupt/i.test(tail)) return { state: "running", mode };

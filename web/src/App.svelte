@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { api, socket, type Project, type Session, type Status } from "./lib/api";
+  import { api, socket, type Group, type Project, type Session, type Status, type Target } from "./lib/api";
   import { route, go } from "./lib/route.svelte";
   import Rail from "./components/Rail.svelte";
   import SessionList from "./components/SessionList.svelte";
@@ -8,28 +8,65 @@
   import Inspector from "./components/Inspector.svelte";
   import Search from "./components/Search.svelte";
   import CapPrompt from "./components/CapPrompt.svelte";
-  import { capPrompt } from "./lib/live.svelte";
+  import Workspace from "./components/Workspace.svelte";
+  import Palette, { type Command } from "./components/Palette.svelte";
+  import AddDialog from "./components/AddDialog.svelte";
+  import { capPrompt, live } from "./lib/live.svelte";
   import "./lib/notify";
 
   let status = $state<Status | null>(null);
   let projects = $state<Project[]>([]);
+  let groups = $state<Group[]>([]);
   let sessions = $state<Session[]>([]);
   let current = $state<Session | null>(null);
+  let currentGroup = $state<string | null>(null);
   let files = $state<string[]>([]);
   let searchOpen = $state(false);
+  let paletteOpen = $state(false);
+  let addOpen = $state(false);
   let inspector = $state(true);
   let version = $state(0); // bumps when the index reports changes
   let changed = $state<string[]>([]);
   let error = $state<string | null>(null);
 
-  const projectKey = $derived(
-    route.current.kind === "project" ? route.current.key : route.current.kind === "session" ? (current?.project_key ?? null) : (projects[0]?.key ?? null),
-  );
-  const project = $derived(projects.find((p) => p.key === projectKey) ?? null);
-
-  async function loadProjects() {
+  // Where workspace messages go: the last project or group you used, kept across reloads.
+  let target = $state<Target | null>(readTarget());
+  function readTarget(): Target | null {
     try {
-      projects = await api.projects();
+      return JSON.parse(localStorage.getItem("sb-target") ?? "null");
+    } catch {
+      return null;
+    }
+  }
+  $effect(() => {
+    try {
+      localStorage.setItem("sb-target", JSON.stringify(target));
+    } catch {}
+  });
+
+  // What the sidebar highlights and the session list shows.
+  const scope = $derived.by((): Target | null => {
+    const r = route.current;
+    if (r.kind === "project") return { kind: "project", key: r.key };
+    if (r.kind === "group") return { kind: "group", id: r.id };
+    if (r.kind === "session") return currentGroup ? { kind: "group", id: currentGroup } : current ? { kind: "project", key: current.project_key } : null;
+    return null;
+  });
+  const active = $derived(route.current.kind === "workspace" || route.current.kind === "home" ? "workspace" : scope ? (scope.kind === "group" ? scope.id : scope.key) : null);
+  const project = $derived(scope?.kind === "project" ? (projects.find((p) => p.key === scope.key) ?? null) : null);
+  const group = $derived(scope?.kind === "group" ? (groups.find((g) => g.id === scope.id) ?? null) : null);
+  const sections = $derived([...new Set([...projects.map((p) => p.section), ...groups.map((g) => g.section)].filter((s): s is string => !!s))].sort());
+
+  // Visiting a project or group makes it the workspace target.
+  $effect(() => {
+    const r = route.current;
+    if (r.kind === "project") target = { kind: "project", key: r.key };
+    if (r.kind === "group") target = { kind: "group", id: r.id };
+  });
+
+  async function loadAll() {
+    try {
+      [projects, groups] = await Promise.all([api.projects(), api.groups()]);
       error = null;
     } catch (e) {
       error = (e as Error).message;
@@ -37,27 +74,45 @@
   }
 
   $effect(() => {
-    const key = projectKey;
+    const s = scope;
     void version;
-    if (key) api.sessions(key).then((s) => (sessions = s)).catch(() => {});
+    if (!s) return;
+    api.sessions(s.kind === "group" ? { group: s.id } : { project: s.key }).then((x) => (sessions = x)).catch(() => {});
   });
 
   onMount(() => {
     api.status().then((s) => (status = s));
-    loadProjects();
+    loadAll();
     socket.on((m) => {
       if (m.type === "status") status = status ? { ...status, ...(m as object) } : status;
       if (m.type === "sessions-changed") {
         changed = (m.ids as string[]) ?? [];
         version++;
-        loadProjects();
+        loadAll();
       }
     });
   });
 
+  const commands = $derived.by((): Command[] => {
+    const c: Command[] = [
+      { id: "ws", label: "Open workspace", run: go.workspace },
+      { id: "search", label: "Search all sessions", hint: "Ctrl+Shift+F", run: () => (searchOpen = true) },
+      { id: "add", label: "Add folder or group", run: () => (addOpen = true) },
+      { id: "inspector", label: "Toggle inspector", hint: "Ctrl+.", run: () => (inspector = !inspector) },
+    ];
+    if (route.current.kind === "session" && live.byId[route.current.id])
+      c.push({ id: "term", label: "Toggle terminal", hint: "Ctrl+`", run: () => dispatchEvent(new CustomEvent("sb-terminal")) });
+    if (project) c.push({ id: "new", label: `New session in ${project.path.split(/[\\/]/).pop()}`, run: () => api.newSession({ cwd: project.path }).then((l) => go.session(l.id)) });
+    if (group) c.push({ id: "newg", label: `New session in ${group.name}`, run: () => api.newSession({ group: group.id }).then((l) => go.session(l.id)) });
+    return c;
+  });
+
   function onKey(e: KeyboardEvent) {
     const mod = e.ctrlKey || e.metaKey;
-    if (mod && e.shiftKey && e.key.toLowerCase() === "f") {
+    if (mod && !e.shiftKey && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      paletteOpen = !paletteOpen;
+    } else if (mod && e.shiftKey && e.key.toLowerCase() === "f") {
       e.preventDefault();
       searchOpen = true;
     } else if (mod && e.key === ".") {
@@ -75,23 +130,31 @@
 <svelte:window onkeydown={onKey} />
 
 <div class="shell" class:no-inspector={!inspector || route.current.kind !== "session"}>
-  <Rail {projects} {status} active={projectKey} onsearch={() => (searchOpen = true)} />
+  <Rail {projects} {groups} {status} {active} onsearch={() => (searchOpen = true)} onadd={() => (addOpen = true)} />
 
   <main>
     {#if error}
       <div class="empty"><p>{error}</p></div>
     {:else if route.current.kind === "session"}
       {#key route.current.id}
-        <SessionView id={route.current.id} uuid={route.current.uuid} {version} {changed} onload={(s, f) => ((current = s), (files = f))} />
+        <SessionView id={route.current.id} uuid={route.current.uuid} {version} {changed} onload={(s, f, g) => ((current = s), (files = f), (currentGroup = g))} />
       {/key}
+    {:else if route.current.kind === "workspace" || route.current.kind === "home"}
+      <Workspace {projects} {groups} bind:target />
     {:else if project}
-      <SessionList {project} {sessions} />
+      {#key project.key}
+        <SessionList scope={{ kind: "project", project }} {sessions} {sections} onchanged={loadAll} />
+      {/key}
+    {:else if group}
+      {#key group.id}
+        <SessionList scope={{ kind: "group", group }} {sessions} {sections} onchanged={loadAll} />
+      {/key}
     {:else if status?.indexing}
       <div class="empty"><p class="muted">Reading your Claude Code sessions… {status.done}/{status.total}</p></div>
     {:else}
       <div class="empty">
-        <p>No Claude Code sessions found.</p>
-        <p class="muted">Switchboard reads them from <span class="mono">{status?.projectsDir}</span>. Start a session with Claude Code and it shows up here.</p>
+        <p>Not found.</p>
+        <p class="muted">It may have been removed. <button class="link" onclick={go.workspace}>Back to the workspace</button></p>
       </div>
     {/if}
   </main>
@@ -109,14 +172,30 @@
   <Search {projects} onclose={() => (searchOpen = false)} />
 {/if}
 
+{#if paletteOpen}
+  <Palette
+    {projects}
+    {groups}
+    {commands}
+    onproject={(p) => (route.current.kind === "workspace" || route.current.kind === "home" ? (target = { kind: "project", key: p.key }) : go.project(p.key))}
+    ongroup={(g) => (route.current.kind === "workspace" || route.current.kind === "home" ? (target = { kind: "group", id: g.id }) : go.group(g.id))}
+    onsession={(s) => go.session(s.id)}
+    onclose={() => (paletteOpen = false)}
+  />
+{/if}
+
+{#if addOpen}
+  <AddDialog {projects} {sections} onclose={() => (addOpen = false)} onchanged={loadAll} />
+{/if}
+
 <style>
   .shell {
     display: grid;
-    grid-template-columns: 232px minmax(0, 1fr) 248px;
+    grid-template-columns: 240px minmax(0, 1fr) 248px;
     height: 100%;
   }
   .shell.no-inspector {
-    grid-template-columns: 232px minmax(0, 1fr);
+    grid-template-columns: 240px minmax(0, 1fr);
   }
   main {
     min-width: 0;
@@ -133,5 +212,9 @@
   }
   .empty p {
     margin: 0 0 6px;
+  }
+  .link {
+    text-decoration: underline;
+    color: var(--muted);
   }
 </style>

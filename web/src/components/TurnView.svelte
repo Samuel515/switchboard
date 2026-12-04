@@ -4,7 +4,7 @@
   import { md } from "../lib/markdown";
   import ToolRow from "./ToolRow.svelte";
 
-  let { turn, sessionId, highlighted }: { turn: Turn; sessionId: string; highlighted: boolean } = $props();
+  let { turn, sessionId, highlighted, tag, ontag }: { turn: Turn; sessionId: string; highlighted: boolean; tag?: string; ontag?: () => void } = $props();
   let openThinking = $state<Record<number, boolean>>({});
 
 </script>
@@ -13,6 +13,7 @@
   <div class="gutter mono">
     <span class="time">{clock(turn.ts)}</span>
     <span class="who">{turn.kind === "user" ? "you" : turn.kind === "assistant" ? "claude" : ""}</span>
+    {#if tag}<button class="tag" onclick={ontag} title="Open this session">{tag}</button>{/if}
   </div>
   <div class="body">
     {#if turn.kind === "user"}
@@ -73,6 +74,18 @@
   }
   .who {
     color: var(--muted);
+  }
+  .tag {
+    margin-top: 2px;
+    max-width: 76px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--accent);
+    font: inherit;
+  }
+  .tag:hover {
+    text-decoration: underline;
   }
   .user .who {
     color: var(--text);

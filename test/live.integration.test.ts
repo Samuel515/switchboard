@@ -201,4 +201,66 @@ describe.skipIf(!LIVE)("live session (real claude)", () => {
     await api("POST", `/api/sessions/${id}/stop`, { force: true });
     await until(id, (s) => s === undefined, 20_000);
   }, 400_000);
+  it("routes @alias to a project, reuses its live session, and runs a group across two folders", async () => {
+    const answer = async (id: string) => {
+      // Trust questions for new folders: the user answers "yes" in the terminal.
+      for (let i = 0; i < 3; i++) {
+        const st = await until(id, (s) => s === "needs-you" || s === "idle", 60_000);
+        if (st === "idle") return;
+        ws.send(JSON.stringify({ type: "input", id, data: "\x1b[B" }));
+        await new Promise((r) => setTimeout(r, 400));
+        ws.send(JSON.stringify({ type: "input", id, data: "\r" }));
+        await new Promise((r) => setTimeout(r, 1500));
+      }
+    };
+    const extra = path.join(path.dirname(proj), "extra");
+    fs.mkdirSync(extra, { recursive: true });
+    fs.writeFileSync(path.join(extra, "extra.txt"), "The extra word is FIG-5.\n");
+
+    const added = await api("POST", "/api/projects/add", { path: proj });
+    expect(added.status).toBe(200);
+    expect((await api("POST", "/api/projects/meta", { key: added.body.key, alias: "lab" })).status).toBe(200);
+
+    // First @lab message: nothing recent in this project from this test file's point of view, so it may resume
+    // the session the earlier test left; either way it lands in a lab session.
+    const r1 = await api("POST", "/api/route", { text: "@lab Reply with the word READY only.", force: true });
+    expect(r1.status).toBe(200);
+    const id = r1.body.id as string;
+    ws.send(JSON.stringify({ type: "attach", id }));
+    await answer(id);
+    await until(id, (s) => s === "idle", 120_000);
+
+    // Second @lab message goes to the same live session.
+    const r2 = await api("POST", "/api/route", { text: "@lab Reply with the word AGAIN only." });
+    expect(r2.body).toMatchObject({ id, action: "live" });
+    await until(id, (s) => s === "running", 15_000);
+    await until(id, (s) => s === "idle", 120_000);
+    await api("POST", `/api/sessions/${id}/stop`, { force: true });
+    await until(id, (s) => s === undefined, 20_000);
+
+    // A group: starts in proj, with extra added.
+    const g = await api("POST", "/api/groups", { name: "Lab + extra", alias: "both", primary: proj, dirs: [extra] });
+    expect(g.status).toBe(200);
+    const r3 = await api("POST", "/api/route", { text: `@both Read ${path.join(extra, "extra.txt")} and reply with the extra word only.` });
+    expect(r3.body.action).toBe("new");
+    const gid = r3.body.id as string;
+    ws.send(JSON.stringify({ type: "attach", id: gid }));
+    await answer(gid);
+    await until(gid, (s) => s === "running" || s === "idle", 60_000);
+    await until(gid, (s) => s === "idle", 120_000);
+    let text = "";
+    for (let i = 0; i < 20 && !text.includes("FIG-5"); i++) {
+      text = JSON.stringify((await api("GET", `/api/sessions/${gid}`)).body.turns ?? []);
+      if (!text.includes("FIG-5")) await new Promise((r) => setTimeout(r, 500));
+    }
+    expect(text).toContain("FIG-5");
+    // Listed under the group, not the primary folder.
+    const inGroup = await api("GET", `/api/sessions?group=${g.body.id}`);
+    expect(inGroup.body.map((s: { id: string }) => s.id)).toContain(gid);
+    const inProject = await api("GET", `/api/sessions?project=${encodeURIComponent(added.body.key)}`);
+    expect(inProject.body.map((s: { id: string }) => s.id)).not.toContain(gid);
+
+    await api("POST", `/api/sessions/${gid}/stop`, { force: true });
+    await until(gid, (s) => s === undefined, 20_000);
+  }, 400_000);
 });

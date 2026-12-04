@@ -36,6 +36,8 @@ export type LiveInfo = {
   notice?: string;
   /** Set by StopFailure: the turn ended on an API error. */
   error?: string;
+  /** Project group this session belongs to. */
+  group?: string;
 };
 
 type Live = LiveInfo & {
@@ -71,6 +73,7 @@ export type LiveOptions = {
   /** Extra environment for every claude, e.g. the hook token. */
   env?: Record<string, string>;
   permissionOf?: (id: string) => PendingPermission | undefined;
+  groupOf?: (id: string) => string | undefined;
 };
 
 /** Events: "change" (LiveInfo), "data" (id, chunk), "exit" (id), "turn-done" (LiveInfo). */
@@ -101,7 +104,7 @@ export class LiveManager extends EventEmitter {
   }
 
   /** Start a new session (no id) or resume one. Throws LiveError. */
-  start(o: { cwd: string; resume?: string; force?: boolean }): LiveInfo {
+  start(o: { cwd: string; resume?: string; force?: boolean; addDirs?: string[] }): LiveInfo {
     const bin = findClaude();
     if (!bin) throw new LiveError("no-claude", "Claude Code wasn't found. Install it, then restart Switchboard.");
     if (!fs.existsSync(o.cwd) || !fs.statSync(o.cwd).isDirectory()) throw new LiveError("bad-cwd", `This folder no longer exists: ${o.cwd}`);
@@ -114,6 +117,7 @@ export class LiveManager extends EventEmitter {
 
     const id = o.resume ?? crypto.randomUUID();
     const args = o.resume ? ["--resume", id] : ["--session-id", id];
+    for (const d of o.addDirs ?? []) if (fs.existsSync(d)) args.push("--add-dir", d);
     const settings = this.opts.settingsFile?.();
     if (settings) args.push("--settings", settings);
     // Test-only extra flags, e.g. a cheaper model for the live integration test.
@@ -206,6 +210,7 @@ export class LiveManager extends EventEmitter {
       permission: this.opts.permissionOf?.(l.id),
       notice: l.notice,
       error: l.error,
+      group: this.opts.groupOf?.(l.id),
     };
   }
 
