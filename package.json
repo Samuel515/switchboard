@@ -21,7 +21,7 @@
     "build": "vite build --config web/vite.config.ts && tsc -p server",
     "start": "node bin/switchboard.js",
     "test": "vitest run",
-    "check": "tsc -p server --noEmit && svelte-check --workspace web --tsconfig ./web/tsconfig.json"
+    "check": "tsc -p server --noEmit && svelte-check --workspace web --tsconfig ./tsconfig.json"
   },
   "dependencies": {
     "@fastify/cookie": "^11.1.5",
