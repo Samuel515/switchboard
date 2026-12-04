@@ -1,8 +1,24 @@
 {
-  "name": "switchboard",
+  "name": "@samuel515/switchboard",
   "version": "0.1.0",
-  "description": "A local browser workspace for your Claude Code sessions.",
+  "description": "A local browser workspace for your Claude Code sessions: browse, search, resume and run them across projects.",
   "license": "MIT",
+  "author": "Samuel Ogbodo",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Samuel515/switchboard.git"
+  },
+  "homepage": "https://github.com/Samuel515/switchboard#readme",
+  "bugs": {
+    "url": "https://github.com/Samuel515/switchboard/issues"
+  },
+  "keywords": [
+    "claude-code",
+    "cli",
+    "sessions",
+    "workspace",
+    "terminal"
+  ],
   "type": "module",
   "bin": {
     "switchboard": "bin/switchboard.js"
@@ -10,10 +26,15 @@
   "files": [
     "bin",
     "dist",
-    "tips"
+    "tips",
+    "LICENSE",
+    "README.md"
   ],
   "engines": {
     "node": ">=20"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "scripts": {
     "dev:server": "tsx watch server/index.ts --dev",
@@ -21,7 +42,8 @@
     "build": "vite build --config web/vite.config.ts && tsc -p server",
     "start": "node bin/switchboard.js",
     "test": "vitest run",
-    "check": "tsc -p server --noEmit && svelte-check --workspace web --tsconfig ./tsconfig.json"
+    "check": "tsc -p server --noEmit && svelte-check --workspace web --tsconfig ./tsconfig.json",
+    "prepack": "npm run build"
   },
   "dependencies": {
     "@fastify/cookie": "^11.1.5",
