@@ -4,7 +4,7 @@
   import { md } from "../lib/markdown";
   import ToolRow from "./ToolRow.svelte";
 
-  let { turn, sessionId, highlighted, tag, ontag }: { turn: Turn; sessionId: string; highlighted: boolean; tag?: string; ontag?: () => void } = $props();
+  let { turn, sessionId, highlighted, tag, ontag, root }: { turn: Turn; sessionId: string; highlighted: boolean; tag?: string; ontag?: () => void; root?: string } = $props();
   let openThinking = $state<Record<number, boolean>>({});
 
 </script>
@@ -33,7 +33,7 @@
           </button>
           {#if openThinking[i]}<div class="prose thought">{@html md(part.text)}</div>{/if}
         {:else}
-          <ToolRow tool={part.tool} {sessionId} />
+          <ToolRow tool={part.tool} {sessionId} {root} />
         {/if}
       {/each}
       {#if turn.model || turn.context}
@@ -48,10 +48,10 @@
 <style>
   .turn {
     display: grid;
-    grid-template-columns: 76px minmax(0, 1fr);
-    gap: 12px;
-    padding: 8px 24px 8px 12px;
-    max-width: 1000px;
+    grid-template-columns: 84px minmax(0, 1fr);
+    gap: 16px;
+    padding: 12px 32px 12px 16px;
+    max-width: 1040px;
     content-visibility: auto;
     contain-intrinsic-size: auto 120px;
     border-left: 2px solid transparent;
@@ -61,7 +61,7 @@
     background: var(--surface);
   }
   .turn.user {
-    margin-top: 10px;
+    margin-top: 16px;
   }
   .gutter {
     display: flex;
@@ -93,7 +93,7 @@
   .body {
     min-width: 0;
     display: grid;
-    gap: 6px;
+    gap: 8px;
   }
   .user-text {
     color: var(--text);

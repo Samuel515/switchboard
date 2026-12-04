@@ -38,6 +38,8 @@ export type LiveInfo = {
   notice?: string;
   /** Set by StopFailure: the turn ended on an API error. */
   error?: string;
+  /** Memory of the claude process, in MB (sampled every 15 s). */
+  rss?: number;
   /** Project group this session belongs to. */
   group?: string;
 };
@@ -89,6 +91,8 @@ export class LiveManager extends EventEmitter {
   ) {
     super();
     this.idleTimer = setInterval(() => this.reapIdle(), 30_000);
+    this.memTimer = setInterval(() => this.sampleMemory(), 15_000);
+    this.memTimer.unref();
     this.idleTimer.unref();
   }
 
@@ -214,6 +218,7 @@ export class LiveManager extends EventEmitter {
       notice: l.notice,
       error: l.error,
       group: this.opts.groupOf?.(l.id),
+      rss: this.rss.get(l.pid),
     };
   }
 
@@ -356,8 +361,44 @@ export class LiveManager extends EventEmitter {
     for (const l of this.live.values()) if (l.state === "idle" && !l.queue.length && l.lastActivity < cutoff) this.stop(l.id);
   }
 
+  private rss = new Map<number, number>();
+  private memTimer: NodeJS.Timeout;
+
+  /** Memory of each live claude, for the footer. One process listing per sample, only while something is live. */
+  private sampleMemory() {
+    if (!this.live.size) return;
+    const pids = new Set([...this.live.values()].map((l) => l.pid));
+    const done = (map: Map<number, number>) => {
+      this.rss = map;
+      for (const l of this.live.values()) this.emit("change", this.info(l));
+    };
+    if (process.platform === "win32") {
+      execFile("tasklist", ["/FO", "CSV", "/NH"], { windowsHide: true, maxBuffer: 8 << 20 }, (err, out) => {
+        if (err) return;
+        const map = new Map<number, number>();
+        for (const line of out.split(/\r?\n/)) {
+          const cols = line.match(/"([^"]*)"/g)?.map((c) => c.slice(1, -1));
+          const pid = Number(cols?.[1]);
+          if (cols && pids.has(pid)) map.set(pid, Math.round(Number(cols[4]!.replace(/[^\d]/g, "")) / 1024));
+        }
+        done(map);
+      });
+    } else {
+      execFile("ps", ["-o", "pid=,rss=", "-p", [...pids].join(",")], (err, out) => {
+        if (err) return;
+        const map = new Map<number, number>();
+        for (const line of out.trim().split("\n")) {
+          const [pid, kb] = line.trim().split(/\s+/).map(Number);
+          if (pid && kb) map.set(pid, Math.round(kb / 1024));
+        }
+        done(map);
+      });
+    }
+  }
+
   async stopAll() {
     clearInterval(this.idleTimer);
+    clearInterval(this.memTimer);
     const ids = [...this.live.keys()];
     const done = new Promise<void>((resolve) => {
       if (!ids.length) return resolve();

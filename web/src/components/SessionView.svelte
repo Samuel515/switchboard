@@ -293,7 +293,7 @@
       {#if i === 0 || dayOf(t) !== dayOf(turns[i - 1]!)}
         <div class="day mono">{day(t.ts)}</div>
       {/if}
-      <TurnView turn={t} sessionId={id} highlighted={highlight === t.uuid} />
+      <TurnView turn={t} sessionId={id} highlighted={highlight === t.uuid} root={session?.project} />
     {/each}
     {#if session && !turns.length}
       <p class="msg muted">{live ? "Send a message to start." : "This session has no messages yet."}</p>
@@ -333,8 +333,8 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    height: 41px;
-    padding: 0 20px;
+    height: 48px;
+    padding: 0 24px;
     border-bottom: 1px solid var(--border);
     flex-shrink: 0;
     min-width: 0;

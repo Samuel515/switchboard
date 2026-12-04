@@ -153,7 +153,7 @@
     min-height: 0;
   }
   section {
-    padding: 14px;
+    padding: 18px;
     border-bottom: 1px solid var(--border);
   }
   .label {

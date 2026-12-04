@@ -12,6 +12,8 @@
   import Palette, { type Command } from "./components/Palette.svelte";
   import AddDialog from "./components/AddDialog.svelte";
   import UsagePage from "./components/UsagePage.svelte";
+  import Shortcuts from "./components/Shortcuts.svelte";
+  import { ordered } from "./lib/sidebar";
   import SettingsPage from "./components/SettingsPage.svelte";
   import { capPrompt, live } from "./lib/live.svelte";
   import "./lib/notify";
@@ -27,6 +29,7 @@
   let searchOpen = $state(false);
   let paletteOpen = $state(false);
   let addOpen = $state(false);
+  let keysOpen = $state(false);
   let inspector = $state(true);
   let version = $state(0); // bumps when the index reports changes
   let changed = $state<string[]>([]);
@@ -111,6 +114,7 @@
       { id: "add", label: "Add folder or group", run: () => (addOpen = true) },
       { id: "usage", label: "Usage", run: go.usage },
       { id: "settings", label: "Settings", run: go.settings },
+      { id: "keys", label: "Keyboard shortcuts", hint: "?", run: () => (keysOpen = true) },
       { id: "inspector", label: "Toggle inspector", hint: "Ctrl+.", run: () => (inspector = !inspector) },
     ];
     if (route.current.kind === "session" && live.byId[route.current.id])
@@ -120,8 +124,26 @@
     return c;
   });
 
+  const typing = (e: KeyboardEvent) => {
+    const el = e.target as HTMLElement | null;
+    return !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable || !!el.closest(".xterm"));
+  };
+
   function onKey(e: KeyboardEvent) {
     const mod = e.ctrlKey || e.metaKey;
+    if (mod && !e.shiftKey && !e.altKey && /^[1-9]$/.test(e.key)) {
+      const item = ordered(projects, groups)[Number(e.key) - 1];
+      if (item) {
+        e.preventDefault();
+        item.kind === "project" ? go.project(item.p.key) : go.group(item.g.id);
+      }
+      return;
+    }
+    if (e.key === "?" && !mod && !typing(e)) {
+      e.preventDefault();
+      keysOpen = true;
+      return;
+    }
     if (mod && !e.shiftKey && e.key.toLowerCase() === "k") {
       e.preventDefault();
       paletteOpen = !paletteOpen;
@@ -201,6 +223,10 @@
   />
 {/if}
 
+{#if keysOpen}
+  <Shortcuts onclose={() => (keysOpen = false)} />
+{/if}
+
 {#if addOpen}
   <AddDialog {projects} {sections} onclose={() => (addOpen = false)} onchanged={loadAll} />
 {/if}
@@ -208,11 +234,11 @@
 <style>
   .shell {
     display: grid;
-    grid-template-columns: 240px minmax(0, 1fr) 248px;
+    grid-template-columns: 256px minmax(0, 1fr) 280px;
     height: 100%;
   }
   .shell.no-inspector {
-    grid-template-columns: 240px minmax(0, 1fr);
+    grid-template-columns: 256px minmax(0, 1fr);
   }
   main {
     min-width: 0;

@@ -13,7 +13,18 @@
     api.usage(d).then((u) => ((data = u), (error = null))).catch((e) => (error = (e as Error).message));
   });
 
-  const maxDay = $derived(Math.max(1, ...(data?.byDay ?? []).map((d) => d.output)));
+  // Every day in the period, empty ones included, so one busy day doesn't fill the chart.
+  const allDays = $derived.by(() => {
+    const have = new Map((data?.byDay ?? []).map((d) => [d.day, d]));
+    const out: { day: string; output: number; replies: number }[] = [];
+    for (let i = days - 1; i >= 0; i--) {
+      const d = new Date(Date.now() - i * 86400_000);
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+      out.push(have.get(key) ?? { day: key, output: 0, replies: 0 });
+    }
+    return out;
+  });
+  const maxDay = $derived(Math.max(1, ...allDays.map((d) => d.output)));
   const total = $derived((data?.byDay ?? []).reduce((a, d) => ({ output: a.output + d.output, input: a.input + d.input, cached: a.cached + d.cached }), { output: 0, input: 0, cached: 0 }));
   const label = (day: string) => new Date(day + "T12:00:00").toLocaleDateString(undefined, { day: "numeric", month: "short" });
 </script>
@@ -45,7 +56,7 @@
       <div class="label">Output by day</div>
       {#if data.byDay.length}
         <div class="chart" role="img" aria-label="Output tokens per day">
-          {#each data.byDay as d (d.day)}
+          {#each allDays as d (d.day)}
             <div class="col" title="{label(d.day)}: {tokens(d.output)} output, {d.replies} replies">
               <span class="barv" style="height: {(d.output / maxDay) * 100}%"></span>
               <span class="x mono">{label(d.day)}</span>
@@ -98,8 +109,8 @@
     display: flex;
     align-items: center;
     gap: 12px;
-    height: 41px;
-    padding: 0 20px;
+    height: 48px;
+    padding: 0 24px;
     border-bottom: 1px solid var(--border);
     flex-shrink: 0;
   }
@@ -153,6 +164,7 @@
   .col {
     flex: 1;
     min-width: 0;
+    max-width: 36px;
     height: 100%;
     display: flex;
     flex-direction: column;

@@ -3,6 +3,7 @@
   import { ago, base, parent } from "../lib/format";
   import { go } from "../lib/route.svelte";
   import { groupState, live, projectState } from "../lib/live.svelte";
+  import { sections as sidebarSections } from "../lib/sidebar";
 
   let {
     projects,
@@ -14,22 +15,10 @@
   }: { projects: Project[]; groups: Group[]; status: Status | null; active: string | null; onsearch: () => void; onadd: () => void } = $props();
 
   const liveCount = $derived(Object.keys(live.byId).length);
+  const liveMb = $derived(Object.values(live.byId).reduce((n, l) => n + (l.rss ?? 0), 0));
   let showHidden = $state(false);
 
-  type Item = { kind: "project"; p: Project } | { kind: "group"; g: Group };
-  const last = (i: Item) => (i.kind === "project" ? i.p.last_at : i.g.last_at) ?? "";
-
-  // Sections the user named, in first-use order, then everything else under "Projects".
-  const sections = $derived.by(() => {
-    const m = new Map<string, Item[]>();
-    const add = (name: string, i: Item) => (m.get(name) ?? m.set(name, []).get(name)!).push(i);
-    for (const g of groups) add(g.section || "", { kind: "group", g });
-    for (const p of projects) if (!p.hidden) add(p.section || "", { kind: "project", p });
-    for (const list of m.values()) list.sort((a, b) => (last(b) > last(a) ? 1 : -1));
-    const named = [...m.entries()].filter(([n]) => n).sort(([a], [b]) => a.localeCompare(b));
-    const rest = m.get("");
-    return [...named, ...(rest ? [["", rest] as [string, Item[]]] : [])];
-  });
+  const sections = $derived(sidebarSections(projects, groups));
   const hidden = $derived(projects.filter((p) => p.hidden));
 
   const glyph = (st: "running" | "waiting" | null) => (st === "running" ? "●" : st === "waiting" ? "◐" : "○");
@@ -111,6 +100,14 @@
       <button class="mono" class:active={active === "usage"} onclick={go.usage}>Usage</button>
       <button class="mono" class:active={active === "settings"} onclick={go.settings}>Settings</button>
     </div>
+    {#if status && status.claude === null}
+      <div class="missing">Claude Code wasn't found, so sessions can't start. Install it, then restart Switchboard.</div>
+    {/if}
+    {#if liveCount}
+      <div class="mono muted" title="Memory of the running claude processes, sampled every 15 seconds">
+        {liveCount} live{liveMb ? ` · ~${liveMb} MB` : ""}{status?.rss ? ` · Switchboard ${status.rss} MB` : ""}
+      </div>
+    {/if}
     {#if status?.indexing}
       <div class="mono muted">Indexing {status.done}/{status.total}</div>
     {/if}
@@ -131,7 +128,7 @@
     min-height: 0;
   }
   header {
-    padding: 12px 12px 10px;
+    padding: 16px 14px 14px;
     border-bottom: 1px solid var(--border);
   }
   .brand {
@@ -164,13 +161,13 @@
   .scroll {
     overflow-y: auto;
     flex: 1;
-    padding: 10px 6px 12px;
+    padding: 12px 8px 16px;
   }
   .section {
-    padding-top: 14px;
+    padding-top: 18px;
   }
   .section > .label {
-    padding: 0 8px 8px;
+    padding: 0 10px 8px;
   }
   ul {
     list-style: none;
@@ -187,12 +184,12 @@
     align-items: center;
     gap: 6px;
     width: 100%;
-    padding: 5px 8px 0;
+    padding: 7px 10px 0;
     border-radius: var(--r-control);
     text-align: left;
   }
   .workspace {
-    padding: 6px 8px;
+    padding: 8px 10px;
   }
   li button:hover,
   li button.active,
@@ -232,7 +229,7 @@
   .path {
     font-size: 10.5px;
     color: var(--faint);
-    padding: 0 8px 5px 28px;
+    padding: 1px 10px 7px 30px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -266,9 +263,13 @@
   .links button.active {
     color: var(--text);
   }
+  .missing {
+    color: var(--danger);
+    line-height: 1.45;
+  }
   footer {
     border-top: 1px solid var(--border);
-    padding: 10px 12px;
+    padding: 14px 16px;
     font-size: 11.5px;
     color: var(--faint);
     display: grid;

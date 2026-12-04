@@ -2,7 +2,14 @@
   import { api, type ToolView } from "../lib/api";
   import { diffLines } from "../lib/diff";
 
-  let { tool, sessionId }: { tool: ToolView; sessionId: string } = $props();
+  let { tool, sessionId, root }: { tool: ToolView; sessionId: string; root?: string } = $props();
+  // Paths inside the project are shown relative to it.
+  const summary = $derived.by(() => {
+    const s = tool.summary;
+    if (!root) return s;
+    const r = root.replace(/[\\/]+$/, "");
+    return s.toLowerCase().startsWith(r.toLowerCase()) && /^[\\/]/.test(s.slice(r.length)) ? s.slice(r.length + 1) : s;
+  });
   let open = $state(false);
   let full = $state<string | null>(null);
 
@@ -26,7 +33,7 @@
   <button class="line mono" onclick={() => (open = !open)} aria-expanded={open}>
     <span class="caret">{open ? "▾" : "▸"}</span>
     <span class="name">{tool.name}</span>
-    <span class="summary">{tool.summary}</span>
+    <span class="summary" title={tool.summary}>{summary}</span>
     {#if tool.stat}<span class="stat"><span class="add">+{tool.stat.add}</span> <span class="del">−{tool.stat.del}</span></span>{/if}
     {#if tool.result?.isError}<span class="err">error</span>{/if}
     {#if pending}<span class="faint">no result</span>{/if}

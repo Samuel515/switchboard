@@ -31,7 +31,7 @@ body,
 body {
   background: var(--bg);
   color: var(--text);
-  font: 13px/1.45 var(--sans);
+  font: 13px/1.5 var(--sans);
   -webkit-font-smoothing: antialiased;
   overflow: hidden;
 }
@@ -105,7 +105,7 @@ select:focus {
 /* Prose (rendered Markdown) */
 .prose {
   font-size: 14px;
-  line-height: 1.55;
+  line-height: 1.65;
   overflow-wrap: anywhere;
 }
 .prose > :first-child {
@@ -120,7 +120,7 @@ select:focus {
 .prose pre,
 .prose table,
 .prose blockquote {
-  margin: 0 0 10px;
+  margin: 0 0 12px;
 }
 .prose ul,
 .prose ol {

@@ -108,8 +108,8 @@
     display: flex;
     align-items: center;
     gap: 12px;
-    height: 41px;
-    padding: 0 20px;
+    height: 48px;
+    padding: 0 24px;
     border-bottom: 1px solid var(--border);
     flex-shrink: 0;
   }

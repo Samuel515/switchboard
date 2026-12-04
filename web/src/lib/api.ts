@@ -4,7 +4,7 @@ export type Group = { id: string; name: string; alias?: string; primary: string;
 
 export type Target = { kind: "project"; key: string } | { kind: "group"; id: string };
 
-export type TimelineItem = { sessionId: string; title: string; tag: string; target: Target; turn: Turn };
+export type TimelineItem = { sessionId: string; title: string; tag: string; target: Target; project: string; turn: Turn };
 
 export type Session = {
   id: string;
@@ -58,6 +58,7 @@ export type LiveInfo = {
   notice?: string;
   error?: string;
   group?: string;
+  rss?: number;
 };
 
 export type Page = { session: Session; files: string[]; total: number; start: number; focus?: string; turns: Turn[]; live: LiveInfo | null; group: string | null };
@@ -75,7 +76,7 @@ export class ApiError extends Error {
 
 export type Hit = { session_id: string; uuid: string; ts: string; role: string; snippet: string; title: string; project: string; project_key: string; last_at: string };
 
-export type Status = { indexing: boolean; done: number; total: number; retention: { days: number; isDefault: boolean }; projectsDir: string; dataDir: string };
+export type Status = { indexing: boolean; done: number; total: number; retention: { days: number; isDefault: boolean }; projectsDir: string; dataDir: string; rss?: number; claude?: { source: string; version: string | null } | null };
 
 async function request<T>(method: string, url: string, body?: unknown): Promise<T> {
   const r = await fetch(url, {

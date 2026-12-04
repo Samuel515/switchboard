@@ -127,7 +127,7 @@
     {#if i === 0 || it.sessionId !== items[i - 1]!.sessionId}
       <button class="session mono" onclick={() => go.session(it.sessionId)}>{it.tag} · {it.title}</button>
     {/if}
-    <TurnView turn={it.turn} sessionId={it.sessionId} highlighted={false} tag={it.tag} ontag={() => go.session(it.sessionId)} />
+    <TurnView turn={it.turn} sessionId={it.sessionId} highlighted={false} tag={it.tag} ontag={() => go.session(it.sessionId)} root={it.project} />
   {/each}
 </div>
 
@@ -175,8 +175,8 @@
     display: flex;
     align-items: center;
     gap: 12px;
-    height: 41px;
-    padding: 0 20px;
+    height: 48px;
+    padding: 0 24px;
     border-bottom: 1px solid var(--border);
     flex-shrink: 0;
   }

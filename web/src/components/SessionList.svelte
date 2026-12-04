@@ -185,16 +185,16 @@
     align-items: flex-end;
     justify-content: space-between;
     gap: 16px;
-    padding: 18px 24px 14px;
+    padding: 24px 28px 18px;
     border-bottom: 1px solid var(--border);
   }
   .name {
     min-width: 0;
   }
   h1 {
-    font-size: 16px;
+    font-size: 17px;
     font-weight: 600;
-    margin: 0 0 3px;
+    margin: 0 0 6px;
   }
   .alias {
     font-size: 12px;
@@ -281,7 +281,7 @@
     gap: 12px;
     align-items: baseline;
     width: 100%;
-    padding: 8px 24px;
+    padding: 11px 28px;
     border-bottom: 1px solid var(--border);
     text-align: left;
   }

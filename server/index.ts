@@ -94,7 +94,10 @@ export async function start(opts: StartOptions = {}) {
   };
 
   // ---------- API ----------
-  app.get("/api/status", async () => ({ ...status, retention: retention(), projectsDir: projectsDir(), dataDir: dataDir() }));
+  app.get("/api/status", async () => {
+    const bin = findClaude();
+    return { ...status, retention: retention(), projectsDir: projectsDir(), dataDir: dataDir(), rss: Math.round(process.memoryUsage().rss / 1048576), claude: bin ? { source: bin.source, version: bin.version ?? null } : null };
+  });
 
   app.get("/api/projects", async () => workspace.projects());
   app.get("/api/groups", async () => workspace.groups());

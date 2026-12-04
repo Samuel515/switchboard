@@ -191,7 +191,7 @@ export class Workspace {
       const r = this.index.get(id);
       if (r) rows.push(r);
     }
-    const out: { sessionId: string; title: string; tag: string; target: Target; turn: Turn }[] = [];
+    const out: { sessionId: string; title: string; tag: string; target: Target; project: string; turn: Turn }[] = [];
     for (const r of rows) {
       let turns: Turn[];
       try {
@@ -200,7 +200,7 @@ export class Workspace {
         continue;
       }
       const { tag, target } = this.label(r.id, r.project);
-      for (const turn of turns.slice(-(o.perSession ?? 20))) if (turn.ts) out.push({ sessionId: r.id, title: r.title, tag, target, turn });
+      for (const turn of turns.slice(-(o.perSession ?? 20))) if (turn.ts) out.push({ sessionId: r.id, title: r.title, tag, target, project: r.project, turn });
     }
     out.sort((a, b) => (a.turn.ts < b.turn.ts ? -1 : a.turn.ts > b.turn.ts ? 1 : 0));
     return out.slice(-(o.limit ?? 120));

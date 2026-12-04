@@ -211,7 +211,7 @@
 <style>
   .composer {
     border-top: 1px solid var(--border);
-    padding: 10px 20px 12px;
+    padding: 14px 24px 16px;
     background: var(--bg);
     flex-shrink: 0;
   }
@@ -227,7 +227,7 @@
     background: var(--surface);
     border: 1px solid var(--border);
     border-radius: var(--r-panel);
-    padding: 9px 12px;
+    padding: 11px 14px;
     outline: none;
     max-height: 40vh;
   }

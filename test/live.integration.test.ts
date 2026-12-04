@@ -263,4 +263,42 @@ describe.skipIf(!LIVE)("live session (real claude)", () => {
     await api("POST", `/api/sessions/${gid}/stop`, { force: true });
     await until(gid, (s) => s === undefined, 20_000);
   }, 400_000);
+
+  it("adds 'ask, don't guess' to new sessions and runs /compact", async () => {
+    const r = await api("POST", "/api/sessions/new", { cwd: proj });
+    const id = r.body.id as string;
+    ws.send(JSON.stringify({ type: "attach", id }));
+    await until(id, (s) => s === "idle" || s === "needs-you", 60_000);
+
+    // The instruction is in the system prompt, so Claude can say what it was told.
+    await api("POST", `/api/sessions/${id}/send`, {
+      text: "Do your instructions say to ask clarifying questions when a request is ambiguous? Reply YES or NO only.",
+    });
+    await until(id, (s) => s === "running", 15_000);
+    await until(id, (s) => s === "idle", 120_000);
+    let reply = "";
+    for (let i = 0; i < 20 && !/YES|NO/.test(reply); i++) {
+      const turns = (await api("GET", `/api/sessions/${id}`)).body.turns as { kind: string; parts?: { t: string; text?: string }[] }[];
+      reply = turns.filter((t) => t.kind === "assistant").flatMap((t) => t.parts ?? []).map((p) => p.text ?? "").join(" ");
+      if (!/YES|NO/.test(reply)) await new Promise((r) => setTimeout(r, 500));
+    }
+    expect(reply).toMatch(/YES/);
+
+    // /compact is typed as a command, not pasted as a prompt.
+    const c = await api("POST", `/api/sessions/${id}/command`, { command: "/compact keep the yes/no answer" });
+    expect(c.status).toBe(200);
+    await until(id, (s) => s === "running", 15_000);
+    await until(id, (s) => s === "idle", 180_000);
+    let compacted = false;
+    for (let i = 0; i < 20 && !compacted; i++) {
+      const turns = (await api("GET", `/api/sessions/${id}`)).body.turns as { kind: string; text?: string; command?: { name: string } }[];
+      compacted = turns.some((t) => (t.kind === "event" && /compacted/i.test(t.text ?? "")) || t.command?.name === "/compact");
+      if (!compacted) await new Promise((r) => setTimeout(r, 500));
+    }
+    expect(compacted).toBe(true);
+    expect((await api("POST", `/api/sessions/${id}/command`, { command: "/exit" })).status).toBe(400);
+
+    await api("POST", `/api/sessions/${id}/stop`, { force: true });
+    await until(id, (s) => s === undefined, 20_000);
+  }, 400_000);
 });
