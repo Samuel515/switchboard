@@ -2,10 +2,12 @@ import { Marked } from "marked";
 import DOMPurify from "dompurify";
 
 const marked = new Marked({ gfm: true, breaks: false });
+// What the user typed keeps its line breaks.
+const typed = new Marked({ gfm: true, breaks: true });
 
 // Transcripts hold arbitrary text, including HTML. Everything is sanitized.
-export function md(src: string): string {
-  const html = marked.parse(src, { async: false }) as string;
+export function md(src: string, o: { breaks?: boolean } = {}): string {
+  const html = (o.breaks ? typed : marked).parse(src, { async: false }) as string;
   return DOMPurify.sanitize(html, { FORBID_TAGS: ["style", "form", "input", "button", "iframe"], FORBID_ATTR: ["style"] });
 }
 

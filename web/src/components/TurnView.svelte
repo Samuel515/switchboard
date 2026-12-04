@@ -19,7 +19,7 @@
       {#if turn.command}
         <div class="command mono">{turn.command.name} <span class="muted">{turn.command.args}</span></div>
       {:else}
-        <div class="prose user-text">{@html md(turn.text)}</div>
+        <div class="prose user-text">{@html md(turn.text, { breaks: true })}</div>
       {/if}
       {#if turn.images}<div class="mono faint note">{turn.images} image{turn.images > 1 ? "s" : ""} attached</div>{/if}
     {:else if turn.kind === "assistant"}

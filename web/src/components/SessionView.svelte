@@ -156,7 +156,7 @@
     lastVersion = version;
     if (!untrack(() => changed).includes(id)) return;
     api.page(id, { before: undefined }).then(async (p) => {
-      if (p.total === total) return;
+      // The last turn grows in place (tool results, replies), so always merge.
       const keep = atBottom;
       const known = new Set(turns.map((t) => t.uuid));
       const fresh = new Map(p.turns.map((t) => [t.uuid, t]));

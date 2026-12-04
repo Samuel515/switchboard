@@ -56,7 +56,7 @@ try {
   log("idle");
 
   // Composer: multi-line message, Ctrl+Enter.
-  await page.click("textarea");
+  await page.click("textarea[aria-label='Message Claude']");
   await page.keyboard.type("Read README.md.");
   await page.keyboard.press("Shift+Enter");
   await page.keyboard.type("Reply with the secret only.");
