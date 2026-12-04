@@ -57,6 +57,14 @@
   const group = $derived(scope?.kind === "group" ? (groups.find((g) => g.id === scope.id) ?? null) : null);
   const sections = $derived([...new Set([...projects.map((p) => p.section), ...groups.map((g) => g.section)].filter((s): s is string => !!s))].sort());
 
+  // Forget a target that's been deleted or hidden.
+  $effect(() => {
+    const t = target;
+    if (!t || (!projects.length && !groups.length)) return;
+    const exists = t.kind === "group" ? groups.some((g) => g.id === t.id) : projects.some((p) => p.key === t.key && !p.hidden);
+    if (!exists) target = null;
+  });
+
   // Visiting a project or group makes it the workspace target.
   $effect(() => {
     const r = route.current;

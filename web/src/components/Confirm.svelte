@@ -14,8 +14,11 @@
   onMount(() => btn.focus());
 </script>
 
+<!-- Escape closes the dialog even when focus has left it (e.g. after a disabled button). -->
+<svelte:window onkeydown={(e) => e.key === "Escape" && oncancel()} />
+
 <div class="backdrop" role="presentation" onclick={oncancel}></div>
-<div class="dialog" role="alertdialog" aria-labelledby="cf-title" aria-describedby="cf-body" tabindex="-1" onkeydown={(e) => e.key === "Escape" && oncancel()}>
+<div class="dialog" role="alertdialog" aria-labelledby="cf-title" aria-describedby="cf-body" tabindex="-1">
   <h2 id="cf-title">{title}</h2>
   <p id="cf-body">{body}</p>
   <div class="actions">

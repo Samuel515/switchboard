@@ -7,7 +7,7 @@
   import Confirm from "./Confirm.svelte";
 
   type Scope = { kind: "project"; project: Project } | { kind: "group"; group: Group };
-  let { scope, sessions, sections, onchanged }: { scope: Scope; sessions: Session[]; sections: string[]; onchanged: () => void } = $props();
+  let { scope, sessions, sections, onchanged }: { scope: Scope; sessions: Session[]; sections: string[]; onchanged: () => unknown } = $props();
 
   let filter = $state("");
   let starting = $state(false);
@@ -162,7 +162,7 @@
     onconfirm={async () => {
       confirmDelete = false;
       await api.deleteGroup(scope.kind === "group" ? scope.group.id : "");
-      onchanged();
+      await onchanged();
       go.workspace();
     }}
   />

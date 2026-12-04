@@ -18,8 +18,11 @@
   }
 </script>
 
+<!-- Escape closes the dialog even when focus has left it (e.g. after a disabled button). -->
+<svelte:window onkeydown={(e) => e.key === "Escape" && (capPrompt.current = null)} />
+
 <div class="backdrop" role="presentation" onclick={() => (capPrompt.current = null)}></div>
-<div class="dialog" role="dialog" aria-label="Too many live sessions" tabindex="-1" onkeydown={(e) => e.key === "Escape" && (capPrompt.current = null)}>
+<div class="dialog" role="dialog" aria-label="Too many live sessions" tabindex="-1">
   <h2>{p.message}</h2>
   {#if p.idle.length}
     <p>Stop one that's waiting for you:</p>

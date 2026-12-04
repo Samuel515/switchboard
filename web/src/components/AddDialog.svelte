@@ -59,8 +59,11 @@
   }
 </script>
 
+<!-- Escape closes the dialog even when focus has left it (e.g. after a disabled button). -->
+<svelte:window onkeydown={(e) => e.key === "Escape" && onclose()} />
+
 <div class="backdrop" role="presentation" onclick={onclose}></div>
-<div class="dialog" role="dialog" aria-label="Add a folder or group" tabindex="-1" onkeydown={(e) => e.key === "Escape" && onclose()}>
+<div class="dialog" role="dialog" aria-label="Add a folder or group" tabindex="-1">
   <div class="tabs" role="tablist">
     <button role="tab" aria-selected={tab === "folder"} onclick={() => (tab = "folder")}>Folder</button>
     <button role="tab" aria-selected={tab === "group"} onclick={() => (tab = "group")}>Group</button>
