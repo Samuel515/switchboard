@@ -1,5 +1,5 @@
 {
-  "name": "@samuel515/switchboard",
+  "name": "@devsamc/switchboard",
   "version": "0.1.0",
   "description": "A local browser workspace for your Claude Code sessions: browse, search, resume and run them across projects.",
   "license": "MIT",

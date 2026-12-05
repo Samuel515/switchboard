@@ -11,7 +11,7 @@ It runs the real `claude` CLI under your own login. Nothing leaves your computer
 You need Node 20+ and Claude Code installed and signed in.
 
 ```sh
-npx @samuel515/switchboard
+npx @devsamc/switchboard
 ```
 
 Or from source:
