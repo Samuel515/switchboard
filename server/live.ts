@@ -432,7 +432,8 @@ export function childEnv(): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) {
     if (v === undefined) continue;
-    if (nested && /^(CLAUDE|ANTHROPIC)/i.test(k)) continue;
+    // CLAUDE_CONFIG_DIR picks the account and must match the folder Switchboard reads.
+    if (nested && /^(CLAUDE|ANTHROPIC)/i.test(k) && k.toUpperCase() !== "CLAUDE_CONFIG_DIR") continue;
     env[k] = v;
   }
   env.COLORTERM = "truecolor";

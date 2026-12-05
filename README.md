@@ -73,6 +73,19 @@ Windows is the main target and the one tested most. macOS and Linux should work 
 
 Set `SWITCHBOARD_HOME` to keep Switchboard's data somewhere else.
 
+## Another account
+
+Switchboard uses whatever account `claude` is signed in to. To use a different one without signing out elsewhere, give it its own Claude Code folder (PowerShell):
+
+```powershell
+$env:CLAUDE_CONFIG_DIR = "$HOME\.claude-personal"
+$env:SWITCHBOARD_HOME = "$HOME\.switchboard-personal"
+claude            # sign in once, then /exit
+npx @devsamc/switchboard --port 4318
+```
+
+Sessions from each account stay separate.
+
 ## Memory
 
 Each live session is a full `claude` process, roughly 150–300 MB. The sidebar footer shows the running total. Idle sessions are stopped after 20 minutes and at most 6 run at once; both are in Settings.
